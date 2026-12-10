@@ -73,7 +73,7 @@ jobs:
             compiler: gcc
           - os: ubuntu-24.04
             compiler: clang
-          - os: macos-14
+          - os: macos-15
             compiler: clang
           # Windows 2022 with MSVC for cross-platform compatibility
           - os: windows-2022
