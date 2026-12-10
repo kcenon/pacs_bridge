@@ -36,7 +36,8 @@ jobs:
           -DBRIDGE_BUILD_TESTS=OFF \
           -DBRIDGE_BUILD_EXAMPLES=OFF \
           -DBRIDGE_BUILD_HL7=ON \
-          -DBRIDGE_BUILD_FHIR=OFF
+          -DBRIDGE_BUILD_FHIR=OFF \
+          -DKCENON_NETWORK_NO_TLS=ON
         cmake --build "$BUILD_DIR" --target adapter_benchmark baseline_benchmark -j
       run-cmd: |
         LOG="$BUILD_DIR/bench_raw.log"
