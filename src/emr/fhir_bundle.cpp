@@ -327,7 +327,7 @@ std::optional<fhir_bundle> fhir_bundle::parse(std::string_view json) {
                 // Parse link objects
                 while (link_pos < json.size()) {
                     link_pos = skip_whitespace(json, link_pos);
-                    if (json[link_pos] == ']') {
+                    if (link_pos >= json.size() || json[link_pos] == ']') {
                         break;
                     }
                     if (json[link_pos] == ',') {
@@ -371,7 +371,7 @@ std::optional<fhir_bundle> fhir_bundle::parse(std::string_view json) {
                 // Parse entry objects
                 while (entry_pos < json.size()) {
                     entry_pos = skip_whitespace(json, entry_pos);
-                    if (json[entry_pos] == ']') {
+                    if (entry_pos >= json.size() || json[entry_pos] == ']') {
                         break;
                     }
                     if (json[entry_pos] == ',') {
