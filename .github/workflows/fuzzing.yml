@@ -82,7 +82,7 @@ jobs:
           done
           sudo apt-get install -y \
             cmake ninja-build pkg-config \
-            clang lld libc++-dev libc++abi-dev \
+            clang lld libstdc++-13-dev \
             libsqlite3-dev libssl-dev libfmt-dev
 
       - name: Configure CMake for libFuzzer
@@ -92,7 +92,6 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
-            "-DCMAKE_EXE_LINKER_FLAGS=-lc++abi" \
             -DBRIDGE_BUILD_HL7=ON \
             -DBRIDGE_BUILD_FHIR=OFF \
             -DBRIDGE_BUILD_TESTS=OFF \

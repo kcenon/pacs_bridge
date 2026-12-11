@@ -86,8 +86,9 @@ if(PACS_BRIDGE_COMPILER_GNU OR PACS_BRIDGE_COMPILER_CLANG)
         )
     endif()
 
-    # Clang on Linux needs libc++ for full C++23 support (std::expected)
-    if(PACS_BRIDGE_COMPILER_CLANG AND UNIX AND NOT APPLE)
+    # Clang on Linux uses libc++ for normal builds, but libFuzzer runtime on
+    # Linux links against libstdc++ (GCC 13+ libstdc++ supports C++23 std::expected)
+    if(PACS_BRIDGE_COMPILER_CLANG AND UNIX AND NOT APPLE AND NOT BRIDGE_BUILD_FUZZ)
         target_compile_options(pacs_bridge_compile_options INTERFACE
             -stdlib=libc++
         )
