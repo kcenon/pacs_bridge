@@ -1,0 +1,146 @@
+name: Fuzzing
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'fuzz/**'
+      - 'src/protocol/hl7/**'
+      - 'src/emr/**'
+      - 'src/performance/zero_copy_parser.cpp'
+      - 'src/security/input_validator.cpp'
+      - 'include/pacs/bridge/protocol/hl7/**'
+      - 'include/pacs/bridge/emr/fhir_bundle.h'
+      - 'include/pacs/bridge/performance/zero_copy_parser.h'
+      - 'include/pacs/bridge/security/input_validator.h'
+      - '.github/workflows/fuzzing.yml'
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'fuzz/**'
+      - 'src/protocol/hl7/**'
+      - 'src/emr/**'
+      - 'src/performance/zero_copy_parser.cpp'
+      - 'src/security/input_validator.cpp'
+      - 'include/pacs/bridge/protocol/hl7/**'
+      - 'include/pacs/bridge/emr/fhir_bundle.h'
+      - 'include/pacs/bridge/performance/zero_copy_parser.h'
+      - 'include/pacs/bridge/security/input_validator.h'
+      - '.github/workflows/fuzzing.yml'
+  schedule:
+    # Weekly staggered fuzzing (Sunday 03:23 UTC)
+    - cron: '23 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Fuzzing duration per target in seconds'
+        required: false
+        default: '60'
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: libFuzzer (ASan+UBSan) - ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: fuzz_hl7_parser
+            corpus: fuzz/corpus/hl7
+            dict: fuzz/hl7.dict
+          - target: fuzz_hl7_streaming_parser
+            corpus: fuzz/corpus/hl7
+            dict: fuzz/hl7.dict
+          - target: fuzz_hl7_zero_copy_parser
+            corpus: fuzz/corpus/hl7
+            dict: fuzz/hl7.dict
+          - target: fuzz_hl7_input_validator
+            corpus: fuzz/corpus/hl7
+            dict: fuzz/hl7.dict
+          - target: fuzz_fhir_bundle_parser
+            corpus: fuzz/corpus/fhir
+            dict: fuzz/fhir.dict
+
+    steps:
+      - name: Checkout pacs_bridge
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update && break || sleep 10
+          done
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            clang lld libc++-dev libc++abi-dev \
+            libsqlite3-dev libssl-dev libfmt-dev
+
+      - name: Configure CMake for libFuzzer
+        run: |
+          cmake -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+            "-DCMAKE_EXE_LINKER_FLAGS=-lc++abi" \
+            -DBRIDGE_BUILD_HL7=ON \
+            -DBRIDGE_BUILD_FHIR=OFF \
+            -DBRIDGE_BUILD_TESTS=OFF \
+            -DBRIDGE_BUILD_EXAMPLES=OFF \
+            -DBRIDGE_BUILD_FUZZ=ON \
+            -DBRIDGE_FUZZ_STANDALONE=OFF
+
+      - name: Build ${{ matrix.target }}
+        run: cmake --build build-fuzz --target ${{ matrix.target }} --parallel
+
+      - name: Determine fuzz duration
+        id: config
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DURATION="${{ inputs.duration }}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            DURATION="180"
+          else
+            DURATION="15"
+          fi
+          echo "duration=${DURATION}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fuzz corpus cache
+        uses: actions/cache@v4
+        with:
+          path: corpus-work
+          key: pacs-bridge-fuzz-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: |
+            pacs-bridge-fuzz-${{ matrix.target }}-
+
+      - name: Run ${{ matrix.target }}
+        run: |
+          mkdir -p corpus-work artifacts
+          cp -n ${{ matrix.corpus }}/* corpus-work/ 2>/dev/null || true
+          ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:halt_on_error=1" \
+          UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+          ./build-fuzz/bin/fuzz/${{ matrix.target }} \
+            corpus-work \
+            -dict=${{ matrix.dict }} \
+            -max_total_time=${{ steps.config.outputs.duration }} \
+            -max_len=65536 \
+            -artifact_prefix=artifacts/ \
+            -print_final_stats=1
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes-${{ matrix.target }}
+          path: artifacts/
+          retention-days: 30

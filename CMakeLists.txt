@@ -55,6 +55,8 @@ option(BRIDGE_BUILD_FHIR "Build FHIR Gateway module (Phase 3)" OFF)
 option(BRIDGE_BUILD_TESTS "Build unit tests" ON)
 option(BRIDGE_BUILD_EXAMPLES "Build examples" ON)
 option(BRIDGE_BUILD_BENCHMARKS "Build benchmarks" OFF)
+option(BRIDGE_BUILD_FUZZ "Build fuzzing targets" OFF)
+option(BRIDGE_FUZZ_STANDALONE "Build fuzz targets with standalone corpus runner instead of libFuzzer" OFF)
 
 # Feature options
 option(BRIDGE_ENABLE_TLS "Enable TLS support with OpenSSL" ON)
@@ -552,6 +554,11 @@ if(BRIDGE_BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
 endif()
 
+# Fuzzing targets
+if(BRIDGE_BUILD_FUZZ)
+    add_subdirectory(fuzz)
+endif()
+
 # =============================================================================
 # Installation
 # =============================================================================
@@ -723,6 +730,7 @@ message(STATUS "Build Targets:")
 message(STATUS "  Tests:            ${BRIDGE_BUILD_TESTS}")
 message(STATUS "  Examples:         ${BRIDGE_BUILD_EXAMPLES}")
 message(STATUS "  Benchmarks:       ${BRIDGE_BUILD_BENCHMARKS}")
+message(STATUS "  Fuzz Targets:     ${BRIDGE_BUILD_FUZZ}")
 message(STATUS "")
 message(STATUS "Features:")
 message(STATUS "  TLS Support:      ${PACS_BRIDGE_HAS_OPENSSL}")
