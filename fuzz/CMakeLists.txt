@@ -46,10 +46,9 @@ else()
     set(FUZZ_COMPILE_FLAGS -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
     set(FUZZ_LINK_FLAGS -fsanitize=fuzzer,address,undefined)
     if(UNIX AND NOT APPLE)
-        # Linux Clang builds use -stdlib=libc++ (std::__1::), while Ubuntu's
-        # prebuilt libclang_rt.fuzzer.a references libstdc++ (std::__cxx11::).
-        # Linking both resolves fuzzer runtime symbols without ABI collision.
-        list(APPEND FUZZ_LINK_FLAGS -lc++abi -lstdc++)
+        # Use lld if available so symbol resolution between libc++ (std::__1::)
+        # and Ubuntu's libclang_rt.fuzzer.a (std::__cxx11::) is order-independent.
+        list(APPEND FUZZ_LINK_FLAGS -fuse-ld=lld)
     endif()
 
     # Instrument the main library with fuzzer coverage and sanitizers
@@ -70,6 +69,11 @@ foreach(target_name ${PACS_BRIDGE_FUZZ_TARGETS})
     endif()
 
     target_link_libraries(${target_name} PRIVATE pacs::bridge)
+    if(NOT BRIDGE_FUZZ_STANDALONE AND UNIX AND NOT APPLE)
+        target_link_libraries(${target_name} PRIVATE
+            -Wl,--no-as-needed stdc++ c++abi -Wl,--as-needed
+        )
+    endif()
     target_compile_features(${target_name} PRIVATE cxx_std_23)
 
     if(BRIDGE_FUZZ_STANDALONE)
