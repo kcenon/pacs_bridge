@@ -82,7 +82,7 @@ jobs:
           done
           sudo apt-get install -y \
             cmake ninja-build pkg-config \
-            clang lld libstdc++-13-dev \
+            clang lld libc++-dev libc++abi-dev libstdc++-13-dev \
             libsqlite3-dev libssl-dev libfmt-dev
 
       - name: Configure CMake for libFuzzer

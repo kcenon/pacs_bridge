@@ -45,6 +45,12 @@ else()
     message(STATUS "Building fuzz targets with libFuzzer + ASan + UBSan")
     set(FUZZ_COMPILE_FLAGS -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
     set(FUZZ_LINK_FLAGS -fsanitize=fuzzer,address,undefined)
+    if(UNIX AND NOT APPLE)
+        # Linux Clang builds use -stdlib=libc++ (std::__1::), while Ubuntu's
+        # prebuilt libclang_rt.fuzzer.a references libstdc++ (std::__cxx11::).
+        # Linking both resolves fuzzer runtime symbols without ABI collision.
+        list(APPEND FUZZ_LINK_FLAGS -lc++abi -lstdc++)
+    endif()
 
     # Instrument the main library with fuzzer coverage and sanitizers
     target_compile_options(pacs_bridge PRIVATE ${FUZZ_COMPILE_FLAGS})
