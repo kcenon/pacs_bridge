@@ -1,0 +1,1 @@
+{"resourceType":"Bundle","type":"transaction","entry":[{"fullUrl":"urn:uuid:1","resource":{"resourceType":"DiagnosticReport","status":"final"},"request":{"method":"POST","url":"DiagnosticReport"}}]}

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <sstream>
 
 namespace pacs::bridge::emr {
@@ -301,10 +302,11 @@ std::optional<fhir_bundle> fhir_bundle::parse(std::string_view json) {
     // Parse total
     auto total_val = find_json_field(json, "total");
     if (!total_val.empty()) {
-        try {
-            bundle.total = std::stoull(std::string(total_val));
-        } catch (...) {
-            // Ignore parse errors
+        size_t parsed_total = 0;
+        auto [ptr, ec] = std::from_chars(
+            total_val.data(), total_val.data() + total_val.size(), parsed_total);
+        if (ec == std::errc{} && ptr != total_val.data()) {
+            bundle.total = parsed_total;
         }
     }
 
@@ -327,7 +329,7 @@ std::optional<fhir_bundle> fhir_bundle::parse(std::string_view json) {
                 // Parse link objects
                 while (link_pos < json.size()) {
                     link_pos = skip_whitespace(json, link_pos);
-                    if (json[link_pos] == ']') {
+                    if (link_pos >= json.size() || json[link_pos] == ']') {
                         break;
                     }
                     if (json[link_pos] == ',') {
@@ -371,7 +373,7 @@ std::optional<fhir_bundle> fhir_bundle::parse(std::string_view json) {
                 // Parse entry objects
                 while (entry_pos < json.size()) {
                     entry_pos = skip_whitespace(json, entry_pos);
-                    if (json[entry_pos] == ']') {
+                    if (entry_pos >= json.size() || json[entry_pos] == ']') {
                         break;
                     }
                     if (json[entry_pos] == ',') {

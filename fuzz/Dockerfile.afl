@@ -1,0 +1,27 @@
+# AFL++ fuzzing container for pacs_bridge
+# Usage:
+#   docker build -f fuzz/Dockerfile.afl -t pacs-bridge-afl .
+#   docker run --rm -it -v "$PWD/fuzz-out:/out" pacs-bridge-afl fuzz_hl7_parser
+FROM aflplusplus/aflplusplus:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake ninja-build pkg-config libsqlite3-dev libssl-dev libfmt-dev \
+    libc++-dev libc++abi-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . /src
+
+RUN cmake -B /build -G Ninja \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_C_COMPILER=afl-clang-fast \
+    -DCMAKE_CXX_COMPILER=afl-clang-fast++ \
+    -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+    -DBRIDGE_BUILD_FUZZ=ON \
+    -DBRIDGE_FUZZ_STANDALONE=ON \
+    -DBRIDGE_BUILD_TESTS=OFF \
+    -DBRIDGE_BUILD_EXAMPLES=OFF \
+    && cmake --build /build --parallel
+
+ENTRYPOINT ["/src/fuzz/run_afl.sh"]
+CMD ["fuzz_hl7_parser"]

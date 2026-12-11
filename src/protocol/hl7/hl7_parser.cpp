@@ -8,6 +8,7 @@
 #include "pacs/bridge/tracing/trace_manager.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <sstream>
 
@@ -284,14 +285,14 @@ std::string hl7_parser::unescape(std::string_view data,
                     continue;
                 } else if (escape_seq.length() >= 2 && escape_seq[0] == 'X') {
                     // Hex encoding: \Xhh\ format (e.g., \X0D\ for CR)
-                    std::string hex_str(escape_seq.substr(1));
-                    try {
-                        int value = std::stoi(hex_str, nullptr, 16);
+                    std::string_view hex_sv = escape_seq.substr(1);
+                    int value = 0;
+                    auto [ptr, ec] = std::from_chars(
+                        hex_sv.data(), hex_sv.data() + hex_sv.size(), value, 16);
+                    if (ec == std::errc{} && ptr != hex_sv.data()) {
                         result += static_cast<char>(value);
                         i = end_escape;
                         continue;
-                    } catch (...) {
-                        // Invalid hex, keep as-is
                     }
                 }
             }
