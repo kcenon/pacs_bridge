@@ -70,8 +70,13 @@ foreach(target_name ${PACS_BRIDGE_FUZZ_TARGETS})
 
     target_link_libraries(${target_name} PRIVATE pacs::bridge)
     if(NOT BRIDGE_FUZZ_STANDALONE AND UNIX AND NOT APPLE)
-        target_link_libraries(${target_name} PRIVATE
-            -Wl,--no-as-needed stdc++ c++abi -Wl,--as-needed
+        # Clang driver strips -lstdc++ when -stdlib=libc++ is active; pass
+        # directly to lld via -Wl, so libclang_rt.fuzzer.a resolves std::__cxx11.
+        target_link_options(${target_name} PRIVATE
+            -Wl,--no-as-needed
+            -Wl,-lstdc++
+            -Wl,-lc++abi
+            -Wl,--as-needed
         )
     endif()
     target_compile_features(${target_name} PRIVATE cxx_std_23)
