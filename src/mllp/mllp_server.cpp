@@ -232,6 +232,23 @@ public:
         return running_;
     }
 
+    [[nodiscard]] std::expected<void, mllp_error> reload_tls(
+        const security::tls_config& new_config) {
+        std::unique_lock lock(state_mutex_);
+        if (!running_ || !server_adapter_) {
+            return std::unexpected(mllp_error::not_running);
+        }
+        if (!config_.tls.enabled) {
+            return std::unexpected(mllp_error::invalid_configuration);
+        }
+        auto res = server_adapter_->reload_tls(new_config);
+        if (!res) {
+            return std::unexpected(mllp_error::invalid_configuration);
+        }
+        config_.tls = new_config;
+        return {};
+    }
+
     // =========================================================================
     // Handler Registration
     // =========================================================================
@@ -718,6 +735,11 @@ void mllp_server::stop(bool wait_for_connections, std::chrono::seconds timeout) 
 
 bool mllp_server::is_running() const noexcept {
     return pimpl_->is_running();
+}
+
+std::expected<void, mllp_error> mllp_server::reload_tls(
+    const security::tls_config& new_config) {
+    return pimpl_->reload_tls(new_config);
 }
 
 uint16_t mllp_server::port() const noexcept {
