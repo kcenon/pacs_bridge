@@ -287,6 +287,10 @@ endif()
 # MLLP Server/Client Tests
 add_bridge_test(mllp_test "unit;mllp;transport")
 add_bridge_test(mllp_resilience_test "unit;mllp;resilience")
+add_bridge_test(mllp_tls_rotation_test "unit;mllp;tls;resilience")
+if(PACS_BRIDGE_HAS_OPENSSL)
+    target_link_libraries(mllp_tls_rotation_test PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 # =============================================================================
 # Configuration Tests
