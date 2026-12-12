@@ -14,6 +14,8 @@ fi
 
 STOP=0
 CHILD_PID=""
+# Ignore SIGPIPE so child socket stress tests observe EPIPE instead of exiting 141 on Linux
+trap '' PIPE
 handle_stop() {
   STOP=1
   if [[ -n "${CHILD_PID}" ]]; then
