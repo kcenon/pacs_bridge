@@ -1,0 +1,449 @@
+/**
+ * @file mllp_resilience_test.cpp
+ * @brief Resilience tests for MLLP server and security rate limiter (Wave 1-B)
+ *
+ * Verifies production stability under adversarial conditions:
+ *   1. Connection storm exceeding max_connections (cap enforcement + recovery)
+ *   2. Idle connection reaping via idle_timeout while active peers stay alive
+ *   3. Oversized frame rejection (max_message_size / mllp_error::message_too_large)
+ *   4. Malformed garbage prefix + fragmented MLLP frame recovery
+ *   5. Per-IP rate_limiter flood isolation (attacker throttled, healthy IP unaffected)
+ */
+
+#include "pacs/bridge/mllp/mllp_client.h"
+#include "pacs/bridge/mllp/mllp_server.h"
+#include "pacs/bridge/mllp/mllp_types.h"
+#include "pacs/bridge/security/rate_limiter.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+    #include <arpa/inet.h>
+    #include <netinet/in.h>
+    #include <sys/socket.h>
+    #include <unistd.h>
+#endif
+
+namespace pacs::bridge::mllp::test {
+
+#define TEST_ASSERT(condition, message)                                        \
+    do {                                                                       \
+        if (!(condition)) {                                                    \
+            std::cerr << "FAILED: " << message << " at " << __FILE__ << ":"    \
+                      << __LINE__ << std::endl;                                \
+            return false;                                                      \
+        }                                                                      \
+    } while (0)
+
+#define RUN_TEST(test_func)                                                    \
+    do {                                                                       \
+        std::cout << "Running " << #test_func << "..." << std::endl;           \
+        if (test_func()) {                                                     \
+            std::cout << "  PASSED" << std::endl;                              \
+            passed++;                                                          \
+        } else {                                                               \
+            std::cout << "  FAILED" << std::endl;                              \
+            failed++;                                                          \
+        }                                                                      \
+    } while (0)
+
+template <typename Predicate>
+bool wait_for(Predicate condition, std::chrono::milliseconds timeout) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    return true;
+}
+
+std::string sample_hl7_adt(int seq) {
+    return "MSH|^~\\&|HIS|HOSPITAL|PACS|RAD|20260101120000||ADT^A01|MSG" +
+           std::to_string(seq) + "|P|2.4\rPID|1||PAT001||DOE^JOHN\r";
+}
+
+std::optional<mllp_message> make_ack_handler(const mllp_message& /*msg*/,
+                                             const mllp_session_info& /*sess*/) {
+    return mllp_message::from_string(
+        "MSH|^~\\&|PACS|RAD|HIS|HOSPITAL|20260101120001||ACK^A01|ACK001|P|2.4\r"
+        "MSA|AA|MSG001\r");
+}
+
+#if !defined(_WIN32)
+int connect_raw_loopback(uint16_t port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+#endif
+
+// =============================================================================
+// 1. Connection storm exceeding max_connections
+// =============================================================================
+bool test_mllp_connection_storm_max_connections() {
+    constexpr uint16_t kPort = 13601;
+    constexpr size_t kCap = 3;
+
+    mllp_server_config scfg;
+    scfg.bind_address = "127.0.0.1";
+    scfg.port = kPort;
+    scfg.max_connections = kCap;
+    scfg.idle_timeout = std::chrono::seconds{10};
+
+    mllp_server server(scfg);
+    server.set_message_handler(make_ack_handler);
+
+    auto start_res = server.start();
+    TEST_ASSERT(start_res.has_value(), "MLLP server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should enter running state");
+
+    // Admit kCap healthy clients
+    std::vector<std::unique_ptr<mllp_client>> healthy;
+    for (size_t i = 0; i < kCap; ++i) {
+        mllp_client_config ccfg;
+        ccfg.host = "127.0.0.1";
+        ccfg.port = kPort;
+        ccfg.connect_timeout = std::chrono::milliseconds{1000};
+        ccfg.io_timeout = std::chrono::milliseconds{2000};
+        auto cli = std::make_unique<mllp_client>(ccfg);
+        TEST_ASSERT(cli->connect().has_value(),
+                    "Healthy client should connect within capacity");
+        auto res = cli->send(mllp_message::from_string(sample_hl7_adt(static_cast<int>(i))));
+        TEST_ASSERT(res.has_value(), "Healthy client should receive ACK pre-storm");
+        healthy.push_back(std::move(cli));
+    }
+
+    TEST_ASSERT(wait_for([&] { return server.active_sessions().size() == kCap; },
+                         std::chrono::milliseconds{1000}),
+                "Server should report exact capacity active sessions");
+
+    // Storm with 6 excess clients
+    std::vector<std::unique_ptr<mllp_client>> storm;
+    for (int i = 0; i < 6; ++i) {
+        mllp_client_config ccfg;
+        ccfg.host = "127.0.0.1";
+        ccfg.port = kPort;
+        ccfg.connect_timeout = std::chrono::milliseconds{500};
+        ccfg.io_timeout = std::chrono::milliseconds{500};
+        auto cli = std::make_unique<mllp_client>(ccfg);
+        (void)cli->connect();
+        storm.push_back(std::move(cli));
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds{150});
+
+    TEST_ASSERT(server.active_sessions().size() <= kCap,
+                "Active sessions must never exceed max_connections");
+    TEST_ASSERT(server.statistics().connection_errors >= 1,
+                "Rejected storm connections should increment connection_errors");
+
+    // Existing healthy clients must continue working cleanly
+    for (size_t i = 0; i < healthy.size(); ++i) {
+        auto res = healthy[i]->send(
+            mllp_message::from_string(sample_hl7_adt(100 + static_cast<int>(i))));
+        TEST_ASSERT(res.has_value(), "Healthy client must remain operational during storm");
+    }
+
+    // Tear down storm + healthy clients and verify post-storm recovery
+    for (auto& c : storm) {
+        c->disconnect();
+    }
+    for (auto& c : healthy) {
+        c->disconnect();
+    }
+    TEST_ASSERT(wait_for([&] { return server.active_sessions().empty(); },
+                         std::chrono::milliseconds{2000}),
+                "All sessions should drain after disconnect");
+
+    mllp_client_config rcfg;
+    rcfg.host = "127.0.0.1";
+    rcfg.port = kPort;
+    rcfg.connect_timeout = std::chrono::milliseconds{1000};
+    rcfg.io_timeout = std::chrono::milliseconds{2000};
+    mllp_client recovery(rcfg);
+    TEST_ASSERT(recovery.connect().has_value(), "Recovery client should connect post-storm");
+    TEST_ASSERT(recovery.send(mllp_message::from_string(sample_hl7_adt(999))).has_value(),
+                "Recovery client should receive ACK post-storm");
+
+    recovery.disconnect();
+    server.stop(true, std::chrono::seconds{5});
+    return true;
+}
+
+// =============================================================================
+// 2. Idle timeout reaping vs active client keepalive
+// =============================================================================
+bool test_mllp_idle_timeout_reaping() {
+    constexpr uint16_t kPort = 13602;
+
+    mllp_server_config scfg;
+    scfg.bind_address = "127.0.0.1";
+    scfg.port = kPort;
+    scfg.max_connections = 8;
+    scfg.idle_timeout = std::chrono::seconds{1};
+
+    mllp_server server(scfg);
+    server.set_message_handler(make_ack_handler);
+
+    TEST_ASSERT(server.start().has_value(), "Server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should be running");
+
+    // Idle client: connects and never sends
+    mllp_client_config icfg;
+    icfg.host = "127.0.0.1";
+    icfg.port = kPort;
+    icfg.connect_timeout = std::chrono::milliseconds{1000};
+    mllp_client idle_cli(icfg);
+    TEST_ASSERT(idle_cli.connect().has_value(), "Idle client should connect");
+
+    // Active client: sends periodically faster than 1s idle_timeout
+    mllp_client_config acfg;
+    acfg.host = "127.0.0.1";
+    acfg.port = kPort;
+    acfg.connect_timeout = std::chrono::milliseconds{1000};
+    acfg.io_timeout = std::chrono::milliseconds{2000};
+    mllp_client active_cli(acfg);
+    TEST_ASSERT(active_cli.connect().has_value(), "Active client should connect");
+
+    TEST_ASSERT(wait_for([&] { return server.active_sessions().size() == 2; },
+                         std::chrono::milliseconds{1000}),
+                "Both clients should be registered");
+
+    // Keep active client alive across ~1.6s while idle client exceeds 1s timeout
+    for (int i = 0; i < 4; ++i) {
+        auto res = active_cli.send(mllp_message::from_string(sample_hl7_adt(200 + i)));
+        TEST_ASSERT(res.has_value(), "Active client should stay alive and receive ACK");
+        std::this_thread::sleep_for(std::chrono::milliseconds{400});
+    }
+
+    TEST_ASSERT(wait_for([&] { return server.active_sessions().size() == 1; },
+                         std::chrono::milliseconds{2000}),
+                "Idle session should be reaped while active session stays open");
+
+    // Active client should still succeed after idle client was reaped
+    TEST_ASSERT(active_cli.send(mllp_message::from_string(sample_hl7_adt(299))).has_value(),
+                "Active client should continue working after idle reap");
+
+    idle_cli.disconnect();
+    active_cli.disconnect();
+    server.stop(true, std::chrono::seconds{5});
+    return true;
+}
+
+// =============================================================================
+// 3. Oversized frame rejection (max_message_size)
+// =============================================================================
+bool test_mllp_oversized_frame_rejection() {
+#if defined(_WIN32)
+    std::cout << "  (skipped raw socket oversized frame test on Windows)" << std::endl;
+    return true;
+#else
+    constexpr uint16_t kPort = 13603;
+
+    mllp_server_config scfg;
+    scfg.bind_address = "127.0.0.1";
+    scfg.port = kPort;
+    scfg.max_connections = 8;
+    scfg.idle_timeout = std::chrono::seconds{5};
+    scfg.max_message_size = 512;
+
+    mllp_server server(scfg);
+    server.set_message_handler(make_ack_handler);
+
+    std::atomic<bool> got_too_large{false};
+    server.set_error_handler([&](mllp_error err,
+                                 const std::optional<mllp_session_info>& /*sess*/,
+                                 std::string_view /*details*/) {
+        if (err == mllp_error::message_too_large) {
+            got_too_large.store(true, std::memory_order_release);
+        }
+    });
+
+    TEST_ASSERT(server.start().has_value(), "Server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should be running");
+
+    int raw_fd = connect_raw_loopback(kPort);
+    TEST_ASSERT(raw_fd >= 0, "Raw socket should connect");
+
+    // Send VT + 1024 bytes without FS+CR terminator (> 512B max_message_size)
+    std::string payload;
+    payload.push_back(MLLP_START_BYTE);
+    payload.append(1024, 'A');
+    ssize_t sent = ::send(raw_fd, payload.data(), payload.size(), 0);
+    TEST_ASSERT(sent == static_cast<ssize_t>(payload.size()),
+                "Oversized payload should be sent");
+
+    TEST_ASSERT(wait_for([&] { return got_too_large.load(std::memory_order_acquire); },
+                         std::chrono::milliseconds{2000}),
+                "Server should report mllp_error::message_too_large");
+    TEST_ASSERT(server.statistics().protocol_errors >= 1,
+                "Protocol errors counter should increment on oversized frame");
+
+    ::close(raw_fd);
+
+    // Healthy client should still be served cleanly
+    mllp_client_config ccfg;
+    ccfg.host = "127.0.0.1";
+    ccfg.port = kPort;
+    ccfg.connect_timeout = std::chrono::milliseconds{1000};
+    ccfg.io_timeout = std::chrono::milliseconds{2000};
+    mllp_client healthy(ccfg);
+    TEST_ASSERT(healthy.connect().has_value(), "Healthy client should connect");
+    TEST_ASSERT(healthy.send(mllp_message::from_string(sample_hl7_adt(301))).has_value(),
+                "Healthy client should succeed after oversized peer eviction");
+
+    healthy.disconnect();
+    server.stop(true, std::chrono::seconds{5});
+    return true;
+#endif
+}
+
+// =============================================================================
+// 4. Malformed garbage prefix + fragmented MLLP frame recovery
+// =============================================================================
+bool test_mllp_malformed_and_fragmented_recovery() {
+#if defined(_WIN32)
+    std::cout << "  (skipped raw socket malformed frame test on Windows)" << std::endl;
+    return true;
+#else
+    constexpr uint16_t kPort = 13604;
+
+    mllp_server_config scfg;
+    scfg.bind_address = "127.0.0.1";
+    scfg.port = kPort;
+    scfg.max_connections = 8;
+    scfg.idle_timeout = std::chrono::seconds{5};
+
+    mllp_server server(scfg);
+    std::atomic<int> handled{0};
+    server.set_message_handler([&](const mllp_message& msg,
+                                   const mllp_session_info& sess) {
+        handled.fetch_add(1, std::memory_order_acq_rel);
+        return make_ack_handler(msg, sess);
+    });
+
+    TEST_ASSERT(server.start().has_value(), "Server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should be running");
+
+    int raw_fd = connect_raw_loopback(kPort);
+    TEST_ASSERT(raw_fd >= 0, "Raw socket should connect");
+
+    // Send garbage bytes without VT start marker
+    const std::string garbage = "GARBAGE_PREFIX_NO_VT_MARKER";
+    TEST_ASSERT(::send(raw_fd, garbage.data(), garbage.size(), 0) ==
+                    static_cast<ssize_t>(garbage.size()),
+                "Garbage prefix should send");
+    std::this_thread::sleep_for(std::chrono::milliseconds{30});
+
+    // Follow with a valid MLLP frame split across two TCP writes
+    const std::string hl7 = sample_hl7_adt(401);
+    std::string frame;
+    frame.push_back(MLLP_START_BYTE);
+    frame.append(hl7);
+    frame.push_back(MLLP_END_BYTE);
+    frame.push_back(MLLP_CARRIAGE_RETURN);
+
+    const size_t split = frame.size() / 2;
+    TEST_ASSERT(::send(raw_fd, frame.data(), split, 0) == static_cast<ssize_t>(split),
+                "First fragment should send");
+    std::this_thread::sleep_for(std::chrono::milliseconds{30});
+    TEST_ASSERT(::send(raw_fd, frame.data() + split, frame.size() - split, 0) ==
+                    static_cast<ssize_t>(frame.size() - split),
+                "Second fragment should send");
+
+    TEST_ASSERT(wait_for([&] { return handled.load(std::memory_order_acquire) == 1; },
+                         std::chrono::milliseconds{2000}),
+                "Server should recover from garbage prefix and reassemble fragmented frame");
+
+    ::close(raw_fd);
+    server.stop(true, std::chrono::seconds{5});
+    return true;
+#endif
+}
+
+// =============================================================================
+// 5. Per-IP rate_limiter flood isolation
+// =============================================================================
+bool test_rate_limiter_per_ip_flood_isolation() {
+    security::rate_limit_config rcfg;
+    rcfg.enabled = true;
+    rcfg.algorithm = security::rate_limit_algorithm::sliding_window;
+    rcfg.per_ip_limit.enabled = true;
+    rcfg.per_ip_limit.max_requests = 5;
+    rcfg.per_ip_limit.window_duration = std::chrono::seconds{2};
+    rcfg.global_limit.enabled = false;
+    rcfg.per_app_limit.enabled = false;
+
+    security::rate_limiter limiter(rcfg);
+
+    int attacker_allowed = 0;
+    int attacker_denied = 0;
+    for (int i = 0; i < 20; ++i) {
+        auto res = limiter.check_request("10.0.0.99", "ROGUE_APP");
+        if (res.allowed) {
+            ++attacker_allowed;
+        } else {
+            ++attacker_denied;
+        }
+    }
+
+    TEST_ASSERT(attacker_allowed == 5,
+                "Attacker IP should only be allowed up to per_ip max_requests (5)");
+    TEST_ASSERT(attacker_denied == 15,
+                "Excess attacker requests should be denied (15)");
+
+    // Healthy peer IP must remain completely unaffected during attacker flood
+    for (int i = 0; i < 5; ++i) {
+        auto res = limiter.check_request("10.0.0.10", "HEALTHY_RIS");
+        TEST_ASSERT(res.allowed, "Healthy IP must not be throttled by attacker flood");
+    }
+
+    return true;
+}
+
+}  // namespace pacs::bridge::mllp::test
+
+int main() {
+    using namespace pacs::bridge::mllp::test;
+
+    int passed = 0;
+    int failed = 0;
+
+    std::cout << "=== MLLP Resilience Tests ===" << std::endl;
+    RUN_TEST(test_mllp_connection_storm_max_connections);
+    RUN_TEST(test_mllp_idle_timeout_reaping);
+    RUN_TEST(test_mllp_oversized_frame_rejection);
+    RUN_TEST(test_mllp_malformed_and_fragmented_recovery);
+    RUN_TEST(test_rate_limiter_per_ip_flood_isolation);
+
+    std::cout << "\nResults: " << passed << " passed, " << failed << " failed"
+              << std::endl;
+    return failed == 0 ? 0 : 1;
+}

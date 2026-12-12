@@ -286,6 +286,7 @@ endif()
 
 # MLLP Server/Client Tests
 add_bridge_test(mllp_test "unit;mllp;transport")
+add_bridge_test(mllp_resilience_test "unit;mllp;resilience")
 
 # =============================================================================
 # Configuration Tests
