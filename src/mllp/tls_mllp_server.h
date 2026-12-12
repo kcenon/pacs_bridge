@@ -185,6 +185,9 @@ public:
 
     [[nodiscard]] size_t active_session_count() const noexcept override;
 
+    [[nodiscard]] std::expected<void, network_error> reload_tls(
+        const security::tls_config& new_config) override;
+
     // TLS-specific methods
     [[nodiscard]] security::tls_statistics tls_statistics() const noexcept;
 
@@ -241,8 +244,9 @@ private:
     std::atomic<size_t> active_sessions_{0};
     std::atomic<uint64_t> next_session_id_{1};
 
-    // TLS context
-    std::unique_ptr<security::tls_context> tls_ctx_;
+    // TLS context (shared snapshot for zero-downtime hot reload)
+    mutable std::mutex tls_ctx_mutex_;
+    std::shared_ptr<security::tls_context> tls_ctx_;
 
     mutable std::mutex state_mutex_;
 

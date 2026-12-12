@@ -721,7 +721,32 @@ std::expected<void, network_error> tls_mllp_server::initialize_tls_context() {
         return std::unexpected(network_error::invalid_config);
     }
 
-    tls_ctx_ = std::make_unique<security::tls_context>(std::move(ctx_result.value()));
+    {
+        std::lock_guard lock(tls_ctx_mutex_);
+        tls_ctx_ = std::make_shared<security::tls_context>(std::move(ctx_result.value()));
+    }
+
+    return {};
+}
+
+std::expected<void, network_error> tls_mllp_server::reload_tls(
+    const security::tls_config& new_config) {
+    if (!new_config.enabled || !new_config.is_valid_for_server()) {
+        return std::unexpected(network_error::invalid_config);
+    }
+
+    // Build and pre-validate new SSL_CTX off-lock so accept_loop is never blocked
+    auto ctx_result = security::tls_context::create_server_context(new_config);
+    if (!ctx_result) {
+        return std::unexpected(network_error::invalid_config);
+    }
+
+    auto next_ctx = std::make_shared<security::tls_context>(std::move(ctx_result.value()));
+    {
+        std::lock_guard lock(tls_ctx_mutex_);
+        tls_ctx_ = std::move(next_ctx);
+        tls_config_ = new_config;
+    }
 
     return {};
 }
@@ -753,8 +778,21 @@ void tls_mllp_server::accept_loop() {
         // Generate session ID
         uint64_t session_id = generate_session_id();
 
+        // Snapshot current TLS context under short lock (SSL_new takes an internal ref)
+        std::shared_ptr<security::tls_context> ctx_snap;
+        std::chrono::milliseconds handshake_timeout{5000};
+        {
+            std::lock_guard lock(tls_ctx_mutex_);
+            ctx_snap = tls_ctx_;
+            handshake_timeout = tls_config_.handshake_timeout;
+        }
+        if (!ctx_snap) {
+            close_socket(client_socket);
+            continue;
+        }
+
         // Create SSL structure for this connection
-        SSL* ssl = SSL_new(static_cast<SSL_CTX*>(tls_ctx_->native_handle()));
+        SSL* ssl = SSL_new(static_cast<SSL_CTX*>(ctx_snap->native_handle()));
         if (!ssl) {
             close_socket(client_socket);
             continue;
@@ -772,9 +810,7 @@ void tls_mllp_server::accept_loop() {
             client_socket, session_id, std::move(remote_addr), remote_port, ssl);
 
         // Perform TLS handshake
-        if (auto result = session->perform_handshake(
-                tls_config_.handshake_timeout);
-            !result) {
+        if (auto result = session->perform_handshake(handshake_timeout); !result) {
             // Handshake failed, session will be destroyed
             continue;
         }
@@ -840,6 +876,11 @@ tls_mllp_server::configure_socket_options(socket_t) {
 }
 
 std::expected<void, network_error> tls_mllp_server::initialize_tls_context() {
+    return std::unexpected(network_error::invalid_config);
+}
+
+std::expected<void, network_error> tls_mllp_server::reload_tls(
+    const security::tls_config&) {
     return std::unexpected(network_error::invalid_config);
 }
 

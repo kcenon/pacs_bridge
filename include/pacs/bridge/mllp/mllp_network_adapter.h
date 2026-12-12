@@ -24,6 +24,10 @@
 #include <string>
 #include <vector>
 
+namespace pacs::bridge::security {
+struct tls_config;
+}  // namespace pacs::bridge::security
+
 namespace pacs::bridge::mllp {
 
 // =============================================================================
@@ -312,6 +316,14 @@ public:
      * @brief Get current active session count
      */
     [[nodiscard]] virtual size_t active_session_count() const noexcept = 0;
+
+    /**
+     * @brief Hot-reload TLS certificates without dropping active connections
+     */
+    [[nodiscard]] virtual std::expected<void, network_error> reload_tls(
+        const security::tls_config& /*new_config*/) {
+        return std::unexpected(network_error::invalid_config);
+    }
 
 protected:
     mllp_server_adapter() = default;

@@ -193,6 +193,19 @@ public:
      */
     [[nodiscard]] bool is_running() const noexcept;
 
+    /**
+     * @brief Hot-reload server TLS certificates without dropping active sessions
+     *
+     * Pre-validates the new certificate and key before atomically swapping the
+     * active SSL_CTX. Existing sessions remain connected; new connections use
+     * the updated credentials. On failure, the active TLS context is unchanged.
+     *
+     * @param new_config Updated TLS configuration (must have enabled == true)
+     * @return Success or mllp_error::not_running / mllp_error::invalid_configuration
+     */
+    [[nodiscard]] std::expected<void, mllp_error> reload_tls(
+        const security::tls_config& new_config);
+
     // =========================================================================
     // Server Information
     // =========================================================================
