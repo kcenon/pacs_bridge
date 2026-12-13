@@ -21,6 +21,9 @@
 #include <thread>
 
 #ifdef PACS_BRIDGE_HAS_OPENSSL
+#if defined(_WIN32)
+    #include <openssl/applink.c>
+#endif
     #include <openssl/evp.h>
     #include <openssl/pem.h>
     #include <openssl/ssl.h>
