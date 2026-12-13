@@ -551,11 +551,12 @@ void tls_mllp_server::stop(bool wait_for_connections) {
         accept_thread_.join();
     }
 
-    // Drain any in-flight asynchronous TLS handshake workers before teardown
+    // Drain all in-flight asynchronous TLS handshake workers before teardown
+    // so no detached worker can dereference `this` after destruction (UAF-free).
     {
         std::unique_lock lock(handshake_cv_mutex_);
-        handshake_cv_.wait_for(
-            lock, tls_config_.handshake_timeout + std::chrono::seconds{1},
+        handshake_cv_.wait(
+            lock,
             [this] { return pending_handshakes_.load(std::memory_order_acquire) == 0; });
     }
 
@@ -834,33 +835,53 @@ void tls_mllp_server::accept_loop() {
             continue;
         }
 
-        // Enforce upper bound on concurrent in-flight handshakes (slowloris defense)
-        if (pending_handshakes_.load(std::memory_order_acquire) >= kMaxPendingHandshakes) {
-            SSL_free(ssl);
-            close_socket(client_socket);
-            continue;
+        // Enforce global and per-IP upper bounds on concurrent in-flight handshakes
+        {
+            std::lock_guard lk(handshake_cv_mutex_);
+            size_t& ip_count = pending_by_ip_[remote_addr];
+            if (pending_handshakes_.load(std::memory_order_acquire) >= kMaxPendingHandshakes ||
+                ip_count >= kMaxPendingPerIp) {
+                if (ip_count == 0) {
+                    pending_by_ip_.erase(remote_addr);
+                }
+                SSL_free(ssl);
+                close_socket(client_socket);
+                continue;
+            }
+            ++ip_count;
+            pending_handshakes_.fetch_add(1, std::memory_order_acq_rel);
         }
 
         // Create session
+        const std::string peer_ip_key = remote_addr;
         auto session = std::make_unique<tls_mllp_session>(
             client_socket, session_id, std::move(remote_addr), remote_port, ssl);
 
         // Offload blocking TLS handshake off the accept thread so slow/stalled
         // clients cannot block new connections (slowloris protection).
-        pending_handshakes_.fetch_add(1, std::memory_order_acq_rel);
         std::thread([this,
                      sess = std::move(session),
                      ctx_keepalive = std::move(ctx_snap),
+                     peer_ip_key,
                      handshake_timeout]() mutable {
             struct pending_guard {
                 tls_mllp_server* self;
+                std::string ip_key;
                 ~pending_guard() {
+                    std::lock_guard lk(self->handshake_cv_mutex_);
+                    if (auto it = self->pending_by_ip_.find(ip_key);
+                        it != self->pending_by_ip_.end()) {
+                        if (it->second <= 1) {
+                            self->pending_by_ip_.erase(it);
+                        } else {
+                            --(it->second);
+                        }
+                    }
                     if (self->pending_handshakes_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                        std::lock_guard lk(self->handshake_cv_mutex_);
                         self->handshake_cv_.notify_all();
                     }
                 }
-            } guard{this};
+            } guard{this, peer_ip_key};
 
             (void)ctx_keepalive;
             if (stop_requested_.load(std::memory_order_acquire)) {
