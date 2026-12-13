@@ -85,9 +85,19 @@ jobs:
       with:
         path: pacs_bridge
 
-    # Cache kcenon ecosystem dependencies
-    # Cache key includes version suffix to force refresh when dependencies update
-    # v2: Updated for common_system C++20 Concepts support (Issue #70)
+    - name: Resolve kcenon dependency revisions
+      id: deps-rev
+      shell: bash
+      run: |
+        revs=""
+        for repo in common_system thread_system logger_system container_system network_system monitoring_system pacs_system; do
+          sha=$(git ls-remote "https://github.com/kcenon/${repo}.git" HEAD | awk '{print $1}')
+          revs="${revs}${repo}=${sha}\n"
+        done
+        hash=$(printf "%b" "$revs" | sha256sum | awk '{print $1}' | cut -c1-16)
+        echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+
+    # Cache kcenon ecosystem dependencies keyed by upstream HEAD revisions
     - name: Cache kcenon dependencies
       uses: actions/cache@v4
       with:
@@ -99,9 +109,7 @@ jobs:
           network_system
           monitoring_system
           pacs_system
-        key: kcenon-deps-v2-${{ runner.os }}-${{ hashFiles('pacs_bridge/CMakeLists.txt') }}
-        restore-keys: |
-          kcenon-deps-v2-${{ runner.os }}-
+        key: kcenon-deps-v3-${{ runner.os }}-${{ steps.deps-rev.outputs.hash }}
 
     - name: Checkout dependencies (Unix)
       if: runner.os != 'Windows'
@@ -239,7 +247,6 @@ jobs:
       run: |
         cd build
         ctest --output-on-failure --timeout 300 -LE "performance|memory"
-      continue-on-error: true
 
     - name: Upload test results
       if: always()
@@ -323,7 +330,7 @@ jobs:
     - name: Run tests for coverage
       working-directory: pacs_bridge/build
       run: |
-        ctest --output-on-failure --timeout 600 || true
+        ctest --output-on-failure --timeout 600 -LE "performance|memory"
 
     - name: Generate coverage report
       working-directory: pacs_bridge
