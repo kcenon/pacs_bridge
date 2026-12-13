@@ -148,18 +148,27 @@ else()
 
         # Use FetchContent if enabled
         if(PACS_BRIDGE_USE_FETCHCONTENT)
-            message(STATUS "Fetching ${name} from GitHub...")
+            string(TOUPPER "${name}" _upper_name)
+            set(_component_git_tag "${PACS_BRIDGE_KCENON_GIT_TAG}")
+            if(NOT _component_git_tag)
+                set(_component_git_tag "main")
+            endif()
+            if(DEFINED PACS_BRIDGE_${_upper_name}_GIT_TAG AND NOT "${PACS_BRIDGE_${_upper_name}_GIT_TAG}" STREQUAL "")
+                set(_component_git_tag "${PACS_BRIDGE_${_upper_name}_GIT_TAG}")
+            endif()
+
+            message(STATUS "Fetching ${name} (${_component_git_tag}) from GitHub...")
 
             FetchContent_Declare(
                 ${name}
                 GIT_REPOSITORY ${KCENON_GITHUB_BASE}/${name}.git
-                GIT_TAG main
+                GIT_TAG ${_component_git_tag}
                 GIT_SHALLOW TRUE
             )
 
             FetchContent_MakeAvailable(${name})
 
-            message(STATUS "Fetched ${name} successfully")
+            message(STATUS "Fetched ${name} (${_component_git_tag}) successfully")
         else()
             message(FATAL_ERROR "${name} not found and FetchContent is disabled")
         endif()
