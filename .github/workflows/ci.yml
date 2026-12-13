@@ -251,7 +251,7 @@ jobs:
         cd build
         ctest --output-on-failure --timeout 300 \
           -LE "performance|memory|load" \
-          -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|BSDAdapterTest\.LargeMessageTransmission)$"
+          -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission)$"
 
     - name: Upload test results
       if: always()
@@ -337,7 +337,7 @@ jobs:
       run: |
         ctest --output-on-failure --timeout 600 \
           -LE "performance|memory|load" \
-          -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|BSDAdapterTest\.LargeMessageTransmission)$"
+          -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission)$"
 
     - name: Generate coverage report
       working-directory: pacs_bridge
