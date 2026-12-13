@@ -539,6 +539,14 @@ void tls_mllp_server::stop(bool wait_for_connections) {
         accept_thread_.join();
     }
 
+    // Drain any in-flight asynchronous TLS handshake workers before teardown
+    {
+        std::unique_lock lock(handshake_cv_mutex_);
+        handshake_cv_.wait_for(
+            lock, tls_config_.handshake_timeout + std::chrono::seconds{1},
+            [this] { return pending_handshakes_.load(std::memory_order_acquire) == 0; });
+    }
+
     // Note: Session lifecycle is managed by mllp_server::impl, not by this
     // adapter. The adapter only handles accept() and creates sessions.
     // mllp_server::impl::stop_internal() is responsible for waiting on sessions.
@@ -560,8 +568,13 @@ size_t tls_mllp_server::active_session_count() const noexcept {
 }
 
 security::tls_statistics tls_mllp_server::tls_statistics() const noexcept {
-    if (tls_ctx_) {
-        return tls_ctx_->statistics();
+    std::shared_ptr<security::tls_context> ctx_snap;
+    {
+        std::lock_guard lock(tls_ctx_mutex_);
+        ctx_snap = tls_ctx_;
+    }
+    if (ctx_snap) {
+        return ctx_snap->statistics();
     }
     return {};
 }
@@ -805,26 +818,49 @@ void tls_mllp_server::accept_loop() {
             continue;
         }
 
+        // Enforce upper bound on concurrent in-flight handshakes (slowloris defense)
+        if (pending_handshakes_.load(std::memory_order_acquire) >= kMaxPendingHandshakes) {
+            SSL_free(ssl);
+            close_socket(client_socket);
+            continue;
+        }
+
         // Create session
         auto session = std::make_unique<tls_mllp_session>(
             client_socket, session_id, std::move(remote_addr), remote_port, ssl);
 
-        // Perform TLS handshake
-        if (auto result = session->perform_handshake(handshake_timeout); !result) {
-            // Handshake failed, session will be destroyed
-            continue;
-        }
+        // Offload blocking TLS handshake off the accept thread so slow/stalled
+        // clients cannot block new connections (slowloris protection).
+        pending_handshakes_.fetch_add(1, std::memory_order_acq_rel);
+        std::thread([this,
+                     sess = std::move(session),
+                     ctx_keepalive = std::move(ctx_snap),
+                     handshake_timeout]() mutable {
+            struct pending_guard {
+                tls_mllp_server* self;
+                ~pending_guard() {
+                    if (self->pending_handshakes_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                        std::lock_guard lk(self->handshake_cv_mutex_);
+                        self->handshake_cv_.notify_all();
+                    }
+                }
+            } guard{this};
 
-        // Increment active session count
-        active_sessions_++;
-
-        // Invoke connection callback
-        if (connection_callback_) {
-            connection_callback_(std::move(session));
-        }
-
-        // Note: Session ownership transferred to callback
-        // Callback is responsible for managing session lifecycle
+            (void)ctx_keepalive;
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                return;
+            }
+            if (auto result = sess->perform_handshake(handshake_timeout); !result) {
+                return;
+            }
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                return;
+            }
+            active_sessions_++;
+            if (connection_callback_) {
+                connection_callback_(std::move(sess));
+            }
+        }).detach();
     }
 }
 
