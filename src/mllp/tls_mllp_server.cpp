@@ -11,6 +11,7 @@
 #include "tls_mllp_server.h"
 
 #include <algorithm>
+#include <csignal>
 #include <cstring>
 #include <vector>
 
@@ -567,6 +568,10 @@ security::tls_statistics tls_mllp_server::tls_statistics() const noexcept {
 }
 
 std::expected<void, network_error> tls_mllp_server::initialize_networking() {
+#ifndef _WIN32
+    // Prevent process termination when writing to a peer-closed TLS socket
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 #ifdef _WIN32
     if (!winsock_initialized_) {
         WSADATA wsa_data;
