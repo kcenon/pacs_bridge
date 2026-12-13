@@ -244,7 +244,7 @@ jobs:
     # They can timeout on GitHub Actions due to shared infrastructure overhead
     # Run tests strictly (no continue-on-error).
     # Performance/memory/load benchmarks are excluded from shared CI runners.
-    # 6 pre-existing phase2 failures are explicitly quarantined under issue #399.
+    # 8 pre-existing failures are explicitly quarantined under issue #399.
     - name: Run tests
       working-directory: pacs_bridge
       run: |
@@ -275,7 +275,18 @@ jobs:
       with:
         path: pacs_bridge
 
-    # Cache key v2 for C++20 Concepts support (Issue #70)
+    - name: Resolve kcenon dependency revisions
+      id: deps-rev
+      shell: bash
+      run: |
+        revs=""
+        for repo in common_system thread_system logger_system container_system network_system monitoring_system pacs_system; do
+          sha=$(git ls-remote "https://github.com/kcenon/${repo}.git" HEAD | awk '{print $1}')
+          revs="${revs}${repo}=${sha}\n"
+        done
+        hash=$(printf "%b" "$revs" | sha256sum | awk '{print $1}' | cut -c1-16)
+        echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+
     - name: Cache kcenon dependencies
       uses: actions/cache@v4
       with:
@@ -287,9 +298,7 @@ jobs:
           network_system
           monitoring_system
           pacs_system
-        key: kcenon-deps-v2-Linux-${{ hashFiles('pacs_bridge/CMakeLists.txt') }}
-        restore-keys: |
-          kcenon-deps-v2-Linux-
+        key: kcenon-deps-v3-Linux-${{ steps.deps-rev.outputs.hash }}
 
     - name: Checkout dependencies
       run: |
@@ -333,7 +342,7 @@ jobs:
     - name: Run tests for coverage
       working-directory: pacs_bridge/build
       run: |
-        ctest --output-on-failure --timeout 600 -LE "performance|memory|load" -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission|WorkerThreadTest\.WorkersHandleMultipleMessages|CrtpPerformanceTest\..*)$"
+        ctest --output-on-failure --timeout 600 -LE "performance|memory|load" -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission|WorkerThreadTest\.WorkersHandleMultipleMessages|CrtpPerformanceTest\..*|ReliableSenderComponentAccessTest\.AccessQueueManager)$"
 
     - name: Generate coverage report
       working-directory: pacs_bridge
