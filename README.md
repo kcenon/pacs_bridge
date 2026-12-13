@@ -20,8 +20,8 @@ PACS Bridge enables healthcare facilities to integrate their PACS (Picture Archi
 - **MPPS Notification** - Exam status propagation to RIS
 - **Flexible Routing** - Multi-gateway support with failover
 - **IHE SWF Compliant** - Follows IHE Scheduled Workflow integration profile
-- **C++23 Concepts** - Type-safe templates with clear compile-time constraints
-- **C++23 Modules** - Experimental module support for improved compilation (CMake 3.28+)
+- **C++20 Concepts** - Type-safe templates with clear compile-time constraints
+- **C++20 Modules** - Experimental module support (CMake 3.28+)
 - **Prometheus Metrics** - Built-in metrics export for monitoring and alerting
 
 ## Architecture
@@ -114,7 +114,7 @@ Unit tests use [Google Test](https://github.com/google/googletest) (gtest/gmock)
 
 ## Requirements
 
-- **C++23 compatible compiler**:
+- **C++20 compatible compiler**:
   - GCC 13+ (Linux) - Required for `std::format` support
   - Clang 14+ (macOS)
   - MSVC 2022+ (Windows)
@@ -463,7 +463,7 @@ ctest --test-dir build -j $(nproc) --output-on-failure
 ./build/bin/mpps_integration_test       # MPPS N-CREATE/N-SET flows
 ./build/bin/queue_persistence_test      # Message queue recovery
 ./build/bin/failover_test               # RIS failover routing
-./build/bin/stress_test                 # High volume load testing
+./build/bin/pacs_stress_test          # High volume load testing
 
 # Run performance benchmarks and memory tests
 ./build/bin/benchmark_suite_test        # Message processing, concurrency, throughput
