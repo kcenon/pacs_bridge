@@ -404,30 +404,20 @@ private:
             return;
         }
 
-        // Check max connections
-        {
-            std::shared_lock lock(sessions_mutex_);
-            if (sessions_.size() >= config_.max_connections) {
-                // Reject connection - at capacity
-                increment_stat(&stats_.connection_errors);
-                session->close();
-                return;
-            }
-        }
-
-        // Update statistics
-        increment_stat(&stats_.total_connections);
-
         // Create session wrapper
         auto wrapper = std::make_unique<session_wrapper>(std::move(session));
         uint64_t session_id = wrapper->id;
+        auto session_info = wrapper->to_session_info();
 
-        // Notify connection handler
-        notify_connection(wrapper->to_session_info(), true);
-
-        // Store session
+        // Atomically enforce max_connections and insert session under one unique_lock
+        // to eliminate TOCTOU when multiple async TLS handshake threads complete concurrently.
         {
             std::unique_lock lock(sessions_mutex_);
+            if (sessions_.size() >= config_.max_connections) {
+                increment_stat(&stats_.connection_errors);
+                wrapper->session->close();
+                return;
+            }
             sessions_[session_id] = std::move(wrapper);
 
             // Update metrics
@@ -435,6 +425,10 @@ private:
             metrics.record_mllp_connection();
             metrics.set_mllp_active_connections(sessions_.size());
         }
+
+        // Update statistics and notify connection handler
+        increment_stat(&stats_.total_connections);
+        notify_connection(session_info, true);
 
         // Start session handler
 #ifndef PACS_BRIDGE_STANDALONE_BUILD

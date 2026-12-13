@@ -25,7 +25,9 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
 
 // Platform-specific socket types
 // Note: These may already be defined by bsd_mllp_server.h
@@ -246,10 +248,14 @@ private:
     std::atomic<uint64_t> next_session_id_{1};
 
     // Async handshake tracking to prevent slowloris blocking accept_loop()
+    // Enforces both global cap and per-source-IP cap so a single attacker cannot
+    // exhaust all handshake slots and deny service to legitimate peers.
     static constexpr size_t kMaxPendingHandshakes = 64;
+    static constexpr size_t kMaxPendingPerIp = 8;
     std::atomic<size_t> pending_handshakes_{0};
     mutable std::mutex handshake_cv_mutex_;
     std::condition_variable handshake_cv_;
+    std::unordered_map<std::string, size_t> pending_by_ip_;
 
     // TLS context (shared snapshot for zero-downtime hot reload)
     mutable std::mutex tls_ctx_mutex_;
