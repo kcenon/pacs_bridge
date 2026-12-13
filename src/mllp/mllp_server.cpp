@@ -234,18 +234,26 @@ public:
 
     [[nodiscard]] std::expected<void, mllp_error> reload_tls(
         const security::tls_config& new_config) {
-        std::unique_lock lock(state_mutex_);
-        if (!running_ || !server_adapter_) {
-            return std::unexpected(mllp_error::not_running);
+        std::shared_ptr<mllp_server_adapter> adapter;
+        {
+            std::unique_lock lock(state_mutex_);
+            if (!running_ || !server_adapter_) {
+                return std::unexpected(mllp_error::not_running);
+            }
+            if (!config_.tls.enabled) {
+                return std::unexpected(mllp_error::invalid_configuration);
+            }
+            adapter = server_adapter_;
         }
-        if (!config_.tls.enabled) {
-            return std::unexpected(mllp_error::invalid_configuration);
-        }
-        auto res = server_adapter_->reload_tls(new_config);
+        // Build & validate new SSL_CTX completely off state_mutex_
+        auto res = adapter->reload_tls(new_config);
         if (!res) {
             return std::unexpected(mllp_error::invalid_configuration);
         }
-        config_.tls = new_config;
+        {
+            std::unique_lock lock(state_mutex_);
+            config_.tls = new_config;
+        }
         return {};
     }
 
@@ -670,7 +678,7 @@ private:
     mllp_server_config config_;
 
     // Network adapter (BSD or TLS)
-    std::unique_ptr<mllp_server_adapter> server_adapter_;
+    std::shared_ptr<mllp_server_adapter> server_adapter_;
 
     // State management
     mutable std::shared_mutex state_mutex_;

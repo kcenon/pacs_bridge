@@ -22,6 +22,7 @@
 #include "pacs/bridge/security/tls_types.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -243,6 +244,12 @@ private:
     // Session tracking
     std::atomic<size_t> active_sessions_{0};
     std::atomic<uint64_t> next_session_id_{1};
+
+    // Async handshake tracking to prevent slowloris blocking accept_loop()
+    static constexpr size_t kMaxPendingHandshakes = 64;
+    std::atomic<size_t> pending_handshakes_{0};
+    mutable std::mutex handshake_cv_mutex_;
+    std::condition_variable handshake_cv_;
 
     // TLS context (shared snapshot for zero-downtime hot reload)
     mutable std::mutex tls_ctx_mutex_;
