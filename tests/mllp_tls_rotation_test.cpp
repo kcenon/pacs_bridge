@@ -319,9 +319,11 @@ bool test_mllp_tls_zero_downtime_rotation() {
     TEST_ASSERT(server.reload_tls(next_tls).has_value(),
                 "reload_tls with valid Cert B should succeed");
 
-    // Existing MLLPS session must stay alive and keep exchanging HL7 messages
-    TEST_ASSERT(pre_client.send(mllp_message::from_string(sample_hl7(2))).has_value(),
-                "Existing MLLPS session must survive hot TLS rotation");
+    // Existing MLLPS session must stay alive and keep exchanging HL7 messages with ACK
+    auto pre_ack = pre_client.send(mllp_message::from_string(sample_hl7(2)));
+    TEST_ASSERT(pre_ack.has_value() &&
+                    pre_ack->response.to_string().find("MSA|AA") != std::string::npos,
+                "Existing MLLPS session must survive hot TLS rotation and receive ACK");
 
     // New TLS connections must receive Cert B (serial 202)
     TEST_ASSERT(probe_server_cert_serial(kPort, ca.cert_path) == 202,
@@ -349,6 +351,79 @@ bool test_mllp_tls_zero_downtime_rotation() {
 
     pre_client.disconnect();
     post_client.disconnect();
+    server.stop(true, std::chrono::seconds{5});
+    return true;
+}
+
+bool test_mllp_tls_slowloris_does_not_block_accept() {
+    constexpr uint16_t kPort = 13703;
+
+    temp_ca ca;
+    TEST_ASSERT(generate_root_ca(ca, "mllp_slowloris"), "Root CA generation");
+    temp_leaf cert_a;
+    TEST_ASSERT(generate_leaf_cert(ca, 303, "mllp_slowloris_a", cert_a), "Leaf generation");
+
+    mllp_server_config scfg;
+    scfg.bind_address = "127.0.0.1";
+    scfg.port = kPort;
+    scfg.idle_timeout = std::chrono::seconds{5};
+    scfg.tls.enabled = true;
+    scfg.tls.cert_path = cert_a.cert_path;
+    scfg.tls.key_path = cert_a.key_path;
+    scfg.tls.handshake_timeout = std::chrono::milliseconds{3000};
+
+    mllp_server server(scfg);
+    server.set_message_handler(ack_handler);
+    TEST_ASSERT(server.start().has_value(), "TLS MLLP server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should be running");
+
+    // Open 5 raw TCP sockets that never send a TLS ClientHello (slowloris)
+    std::vector<int> stalled_fds;
+    for (int i = 0; i < 5; ++i) {
+        int fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
+        TEST_ASSERT(fd >= 0, "Raw socket creation");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(kPort);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        TEST_ASSERT(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0,
+                    "Slowloris TCP connect");
+        stalled_fds.push_back(fd);
+    }
+
+    // A legitimate TLS client must still connect and complete handshake well under 1.5s
+    auto t0 = std::chrono::steady_clock::now();
+    mllp_client_config ccfg;
+    ccfg.host = "127.0.0.1";
+    ccfg.port = kPort;
+    ccfg.connect_timeout = std::chrono::milliseconds{1500};
+    ccfg.io_timeout = std::chrono::milliseconds{1500};
+    ccfg.tls.enabled = true;
+    ccfg.tls.ca_path = ca.cert_path;
+    ccfg.tls.verify_peer = true;
+    ccfg.tls.verify_hostname = "localhost";
+
+    mllp_client good_client(ccfg);
+    TEST_ASSERT(good_client.connect().has_value(),
+                "Legitimate TLS client must not be blocked by slowloris connections");
+    auto ack = good_client.send(mllp_message::from_string(sample_hl7(9)));
+    TEST_ASSERT(ack.has_value() &&
+                    ack->response.to_string().find("MSA|AA") != std::string::npos,
+                "Legitimate client must receive ACK while slowloris sockets are stalled");
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    TEST_ASSERT(elapsed_ms < 1500, "Handshake + ACK must complete well under 1.5s");
+
+    good_client.disconnect();
+    for (int fd : stalled_fds) {
+#if defined(_WIN32)
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    }
     server.stop(true, std::chrono::seconds{5});
     return true;
 }
@@ -391,6 +466,7 @@ int main() {
     std::cout << "=== MLLP TLS Certificate Rotation Tests ===" << std::endl;
 #ifdef PACS_BRIDGE_HAS_OPENSSL
     RUN_TEST(test_mllp_tls_zero_downtime_rotation);
+    RUN_TEST(test_mllp_tls_slowloris_does_not_block_accept);
 #endif
     RUN_TEST(test_mllp_plaintext_server_rejects_reload_tls);
 
