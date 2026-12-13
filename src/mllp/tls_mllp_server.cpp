@@ -534,8 +534,14 @@ void tls_mllp_server::stop(bool wait_for_connections) {
         stop_requested_ = true;
     }
 
-    // Close server socket to interrupt accept()
+    // Shutdown and close server socket to reliably interrupt blocking accept()
+    // on Linux (where close() alone does not unblock another thread's accept()).
     if (server_socket_ != INVALID_SOCKET_VALUE) {
+#ifdef _WIN32
+        shutdown(server_socket_, SD_BOTH);
+#else
+        shutdown(server_socket_, SHUT_RDWR);
+#endif
         close_socket(server_socket_);
         server_socket_ = INVALID_SOCKET_VALUE;
     }
