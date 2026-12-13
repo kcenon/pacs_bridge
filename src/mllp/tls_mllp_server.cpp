@@ -113,7 +113,17 @@ tls_mllp_session::tls_mllp_session(socket_t sock, uint64_t session_id,
     stats_.last_activity = stats_.connected_at;
 }
 
-tls_mllp_session::~tls_mllp_session() { close(); }
+tls_mllp_session::~tls_mllp_session() {
+    close();
+    if (ssl_) {
+        SSL_free(ssl_);
+        ssl_ = nullptr;
+    }
+    if (socket_ != INVALID_SOCKET_VALUE) {
+        close_socket(socket_);
+        socket_ = INVALID_SOCKET_VALUE;
+    }
+}
 
 std::expected<void, network_error>
 tls_mllp_session::perform_handshake(std::chrono::milliseconds timeout) {
@@ -316,22 +326,17 @@ tls_mllp_session::send(std::span<const uint8_t> data) {
 
 void tls_mllp_session::close() {
     if (is_open_.exchange(false)) {
-        if (ssl_) {
-            // Attempt graceful SSL shutdown
-            SSL_shutdown(ssl_);
-            SSL_free(ssl_);
-            ssl_ = nullptr;
-        }
-        // Use shutdown() to immediately wake up any blocked poll()/recv()
-        // calls on this socket from other threads. This is necessary because
-        // close() alone may not immediately unblock poll() on some systems.
+        // Only shutdown the underlying socket here to wake any concurrent
+        // poll()/SSL_read() safely. SSL_free() and close_socket() run in
+        // ~tls_mllp_session() after the session thread has exited, avoiding
+        // cross-thread use-after-free on OpenSSL SSL*.
+        if (socket_ != INVALID_SOCKET_VALUE) {
 #ifdef _WIN32
-        shutdown(socket_, SD_BOTH);
+            shutdown(socket_, SD_BOTH);
 #else
-        shutdown(socket_, SHUT_RDWR);
+            shutdown(socket_, SHUT_RDWR);
 #endif
-        close_socket(socket_);
-        socket_ = INVALID_SOCKET_VALUE;
+        }
     }
 }
 
@@ -529,8 +534,14 @@ void tls_mllp_server::stop(bool wait_for_connections) {
         stop_requested_ = true;
     }
 
-    // Close server socket to interrupt accept()
+    // Shutdown and close server socket to reliably interrupt blocking accept()
+    // on Linux (where close() alone does not unblock another thread's accept()).
     if (server_socket_ != INVALID_SOCKET_VALUE) {
+#ifdef _WIN32
+        shutdown(server_socket_, SD_BOTH);
+#else
+        shutdown(server_socket_, SHUT_RDWR);
+#endif
         close_socket(server_socket_);
         server_socket_ = INVALID_SOCKET_VALUE;
     }

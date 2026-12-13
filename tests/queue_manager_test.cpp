@@ -944,7 +944,10 @@ TEST_F(WorkerThreadTest, WorkersHandleMultipleMessages) {
     std::condition_variable delivered_cv;
 
     queue.start_workers([&](const queued_message&) -> std::expected<void, std::string> {
-        delivered_count.fetch_add(1);
+        {
+            std::lock_guard<std::mutex> lk(delivered_mutex);
+            delivered_count.fetch_add(1);
+        }
         delivered_cv.notify_all();
         return {};
     });
