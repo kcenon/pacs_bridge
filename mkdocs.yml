@@ -84,6 +84,7 @@ nav:
       - Error Codes: api/error-codes.md
   - Developer Guide:
       - Architecture: developer/architecture.md
+      - Ecosystem Integration: ECOSYSTEM.md
       - Modules: developer/modules.md
       - Contributing: developer/contributing.md
   - Operations:
