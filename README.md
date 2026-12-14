@@ -1,5 +1,7 @@
 # PACS Bridge
 
+**Status: active** | **Source version:** 0.2.0 (no tagged release published yet)
+
 [![CI](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 
@@ -342,6 +344,7 @@ pacs_system:
 
 ### Developer Guides
 - [Architecture](docs/developer/architecture.md) - System architecture
+- [Ecosystem Integration](docs/ECOSYSTEM.md) - Position in the 14-repository kcenon ecosystem
 - [Modules](docs/developer/modules.md) - Module descriptions
 - [Contributing](docs/developer/contributing.md) - Contribution guidelines
 
@@ -485,15 +488,22 @@ ctest --test-dir build -L stress      # Stress tests only
 
 This project is licensed under the BSD 3-Clause License - see the [LICENSE](LICENSE) file for details.
 
-## Related Projects
+## Ecosystem Integration
 
-- [pacs_system](https://github.com/kcenon/pacs_system) - Core PACS implementation
-- [common_system](https://github.com/kcenon/common_system) - Common utilities
-- [network_system](https://github.com/kcenon/network_system) - Network communication
-- [thread_system](https://github.com/kcenon/thread_system) - Thread management
-- [logger_system](https://github.com/kcenon/logger_system) - Logging infrastructure
-- [container_system](https://github.com/kcenon/container_system) - Data containers
-- [monitoring_system](https://github.com/kcenon/monitoring_system) - System monitoring
+`pacs_bridge` sits at **Tier 6** of the 14-repository kcenon C++20 ecosystem. It builds standalone by default (`BRIDGE_STANDALONE_BUILD=ON`) and integrates with the Core stack, `messaging_system`, and `pacs_system` in integrated mode (`BRIDGE_STANDALONE_BUILD=OFF`), with interoperability tested against `pacs_system` and `dcmtk-docker`.
+
+See [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md) for the full dependency matrix and [kcenon Ecosystem Overview](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md) for the ecosystem dependency graph, version compatibility, and vcpkg registry guide.
+
+- [pacs_system](https://github.com/kcenon/pacs_system) - Core PACS implementation (Tier 5)
+- [messaging_system](https://github.com/kcenon/messaging_system) - Pub/sub and message routing (Tier 5, experimental)
+- [common_system](https://github.com/kcenon/common_system) - Foundation interfaces and utilities (Tier 0)
+- [network_system](https://github.com/kcenon/network_system) - Zero-Asio C++20 networking (Tier 4)
+- [thread_system](https://github.com/kcenon/thread_system) - Thread pools and scheduling (Tier 1)
+- [logger_system](https://github.com/kcenon/logger_system) - Async logging infrastructure (Tier 2)
+- [container_system](https://github.com/kcenon/container_system) - Type-safe containers (Tier 1)
+- [monitoring_system](https://github.com/kcenon/monitoring_system) - Metrics and tracing (Tier 3, optional)
+- [database_system](https://github.com/kcenon/database_system) - Multi-backend DAL (Tier 3, optional)
+- [dcmtk-docker](https://github.com/kcenon/dcmtk-docker) - Dockerized DCMTK PACS integration test peer (Infra)
 
 ## Author
 
