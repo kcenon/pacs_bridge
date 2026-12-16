@@ -39,7 +39,7 @@ jobs:
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Check markdown files
       run: |
@@ -81,7 +81,7 @@ jobs:
 
     steps:
     - name: Checkout pacs_bridge
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         path: pacs_bridge
 
@@ -99,7 +99,7 @@ jobs:
 
     # Cache kcenon ecosystem dependencies keyed by upstream HEAD revisions
     - name: Cache kcenon dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           common_system
@@ -253,7 +253,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: test-results-${{ matrix.os }}-${{ matrix.compiler }}
         path: |
@@ -271,7 +271,7 @@ jobs:
 
     steps:
     - name: Checkout pacs_bridge
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         path: pacs_bridge
 
@@ -288,7 +288,7 @@ jobs:
         echo "hash=${hash}" >> "$GITHUB_OUTPUT"
 
     - name: Cache kcenon dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           common_system
@@ -356,16 +356,16 @@ jobs:
         fi
 
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
+      uses: codecov/codecov-action@v7
       with:
-        file: pacs_bridge/coverage.info
+        files: pacs_bridge/coverage.info
         flags: unittests
         name: pacs_bridge-coverage
         fail_ci_if_error: false
       continue-on-error: true
 
     - name: Upload coverage artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-report
         path: |

@@ -73,7 +73,7 @@ jobs:
 
     steps:
       - name: Checkout pacs_bridge
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -115,7 +115,7 @@ jobs:
           echo "duration=${DURATION}" >> "$GITHUB_OUTPUT"
 
       - name: Restore fuzz corpus cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: corpus-work
           key: pacs-bridge-fuzz-${{ matrix.target }}-${{ github.sha }}
@@ -138,7 +138,7 @@ jobs:
 
       - name: Upload crash artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashes-${{ matrix.target }}
           path: artifacts/
