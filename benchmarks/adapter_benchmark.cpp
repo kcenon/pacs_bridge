@@ -37,6 +37,7 @@
 #include <iostream>
 #include <mutex>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -62,10 +63,12 @@ namespace pacs::bridge::benchmark::adapter {
         auto start = std::chrono::high_resolution_clock::now();                \
         if (test_func()) {                                                     \
             auto end = std::chrono::high_resolution_clock::now();              \
-            auto duration =                                                    \
-                std::chrono::duration_cast<std::chrono::milliseconds>(         \
-                    end - start);                                              \
-            std::cout << "  PASSED (" << duration.count() << "ms)"            \
+            auto duration_ms =                                                 \
+                std::chrono::duration<double, std::milli>(end - start)         \
+                    .count();                                                  \
+            std::ostringstream oss;                                            \
+            oss << std::fixed << std::setprecision(4) << duration_ms;          \
+            std::cout << "  PASSED (" << oss.str() << "ms)"                    \
                       << std::endl;                                            \
             passed++;                                                          \
         } else {                                                               \
