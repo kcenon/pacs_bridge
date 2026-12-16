@@ -69,13 +69,13 @@ jobs:
 
     steps:
     - name: Checkout pacs_bridge
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         path: pacs_bridge
 
     # Cache kcenon ecosystem dependencies
     - name: Cache kcenon dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           common_system
@@ -137,7 +137,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: emr-unit-test-results
         path: |
@@ -176,12 +176,12 @@ jobs:
 
     steps:
     - name: Checkout pacs_bridge
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         path: pacs_bridge
 
     - name: Cache kcenon dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           common_system
@@ -274,7 +274,7 @@ jobs:
 
     - name: Upload integration test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: emr-integration-test-results
         path: |
@@ -292,14 +292,14 @@ jobs:
 
     steps:
     - name: Download unit test results
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: emr-unit-test-results
         path: unit-results
       continue-on-error: true
 
     - name: Download integration test results
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: emr-integration-test-results
         path: integration-results
