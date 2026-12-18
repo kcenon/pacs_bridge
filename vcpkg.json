@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "description": "HL7-DICOM Bridge for Healthcare Integration",
   "homepage": "https://github.com/kcenon/pacs_bridge",
-  "license": "BSD-3-Clause",
+  "license": "Apache-2.0 WITH LLVM-exception",
   "supports": "!(uwp | arm | wasm32)",
   "dependencies": [
     "fmt",

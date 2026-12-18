@@ -294,7 +294,7 @@ pacs_bridge/
 |------|-----------------|------------------|
 | CMakeLists.txt | ✅ 1,177줄 | ⏳ Phase 1 |
 | CMakePresets.json | ✅ | ⏳ Phase 1 |
-| LICENSE | ✅ BSD 3-Clause | ⏳ Phase 1 |
+| LICENSE | ✅ Apache-2.0 WITH LLVM-exception | ⏳ Phase 1 |
 | .github/workflows/ | ✅ 7개 워크플로우 | ⏳ Phase 1 |
 | benchmarks/ | ✅ | ⏳ Phase 3 |
 
