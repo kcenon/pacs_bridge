@@ -109,4 +109,4 @@ pacs:
 
 ## License
 
-PACS Bridge is licensed under the BSD 3-Clause License. See the [LICENSE](https://github.com/kcenon/pacs_bridge/blob/main/LICENSE) file for details.
+PACS Bridge is licensed under the Apache-2.0 WITH LLVM-exception license. See the [LICENSE](https://github.com/kcenon/pacs_bridge/blob/main/LICENSE) file for details.
