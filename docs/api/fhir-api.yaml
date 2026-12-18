@@ -27,8 +27,8 @@ info:
     url: https://github.com/kcenon/pacs_bridge
     email: kcenon@naver.com
   license:
-    name: BSD 3-Clause
-    url: https://opensource.org/licenses/BSD-3-Clause
+    name: Apache-2.0 WITH LLVM-exception
+    url: https://www.apache.org/licenses/LICENSE-2.0
 
 servers:
   - url: https://pacs-bridge.hospital.local/fhir/r4
