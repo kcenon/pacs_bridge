@@ -185,7 +185,7 @@ This document is organized as follows:
 | **C3** | Cross-platform compatibility required |
 | **C4** | HL7 v2.3 to v2.5.1 compatibility required |
 | **C5** | IHE SWF profile conformance required |
-| **C6** | BSD 3-Clause license compatibility |
+| **C6** | Apache-2.0 WITH LLVM-exception license compatibility |
 
 ### 2.6 Assumptions and Dependencies
 

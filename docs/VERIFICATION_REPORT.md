@@ -296,7 +296,7 @@ pacs_bridge/
 |---------|-----------------|-------------------|
 | CMakeLists.txt | ✅ 1,177 lines | ✅ Complete |
 | CMakePresets.json | ✅ | ✅ Complete |
-| LICENSE | ✅ BSD 3-Clause | ✅ Complete |
+| LICENSE | ✅ Apache-2.0 WITH LLVM-exception | ✅ Complete |
 | .github/workflows/ | ✅ 7 workflows | ✅ Complete |
 | benchmarks/ | ✅ | ✅ Complete |
 
