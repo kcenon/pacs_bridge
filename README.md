@@ -3,7 +3,6 @@
 **Status: active** | **Source version:** 0.2.0 (no tagged release published yet)
 
 [![CI](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache_2.0_WITH_LLVM--exception-blue.svg)](LICENSE)
 
 HIS/RIS/EMR integration bridge for [pacs_system](https://github.com/kcenon/pacs_system), translating HL7 v2.x (MLLP) and FHIR R4 workflows to DICOM Modality Worklist (MWL) and MPPS services.
 
