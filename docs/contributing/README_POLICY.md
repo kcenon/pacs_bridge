@@ -51,6 +51,6 @@ landing pages have zero matching lines.
 
 ## Evidence and review
 
-[Benchmark documentation](../BENCHMARKS.md) records measurement methodology, hardware/OS environment, commands, and baseline results.
+[Performance benchmark report](../performance_report.md) records measurement methodology, hardware/OS environment, commands, and baseline results.
 Do not describe sanitizer jobs as proof of defect freedom without citing
 workflow failure policies, exclusions, and suppressions.
