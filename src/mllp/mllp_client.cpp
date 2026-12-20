@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <future>
 #include <mutex>
@@ -31,7 +32,6 @@
 #include <set>
 #include <shared_mutex>
 #include <thread>
-#include <condition_variable>
 
 // Platform-specific socket headers
 #ifdef _WIN32
@@ -124,6 +124,70 @@ private:
 #endif  // PACS_BRIDGE_STANDALONE_BUILD
 
 // =============================================================================
+// Shared TLS Context Helper
+// =============================================================================
+
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+struct ssl_ctx_deleter {
+    void operator()(SSL_CTX* ctx) const noexcept {
+        if (ctx) {
+            SSL_CTX_free(ctx);
+        }
+    }
+};
+using shared_ssl_ctx_t = std::shared_ptr<SSL_CTX>;
+
+inline shared_ssl_ctx_t create_shared_ssl_context(const mllp_client_config& cfg) {
+    const SSL_METHOD* method = TLS_client_method();
+    SSL_CTX* raw_ctx = SSL_CTX_new(method);
+    if (!raw_ctx) {
+        return nullptr;
+    }
+    shared_ssl_ctx_t ctx(raw_ctx, ssl_ctx_deleter{});
+
+    int min_version =
+        (cfg.tls.min_version == security::tls_version::tls_1_3)
+            ? TLS1_3_VERSION
+            : TLS1_2_VERSION;
+    SSL_CTX_set_min_proto_version(ctx.get(), min_version);
+
+    if (!cfg.tls.ca_path.empty()) {
+        if (SSL_CTX_load_verify_locations(
+                ctx.get(), cfg.tls.ca_path.string().c_str(), nullptr) != 1) {
+            return nullptr;
+        }
+    }
+
+    if (!cfg.tls.cert_path.empty()) {
+        if (SSL_CTX_use_certificate_chain_file(
+                ctx.get(), cfg.tls.cert_path.string().c_str()) != 1) {
+            return nullptr;
+        }
+    }
+
+    if (!cfg.tls.key_path.empty()) {
+        if (SSL_CTX_use_PrivateKey_file(
+                ctx.get(), cfg.tls.key_path.string().c_str(),
+                SSL_FILETYPE_PEM) != 1) {
+            return nullptr;
+        }
+
+        if (SSL_CTX_check_private_key(ctx.get()) != 1) {
+            return nullptr;
+        }
+    }
+
+    if (cfg.tls.verify_peer) {
+        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER, nullptr);
+    }
+
+    return ctx;
+}
+#else
+using shared_ssl_ctx_t = std::shared_ptr<void>;
+#endif
+
+// =============================================================================
 // MLLP Client Implementation
 // =============================================================================
 
@@ -137,6 +201,8 @@ class mllp_client::impl {
 public:
     explicit impl(const mllp_client_config& config) : config_(config) {
         receive_buffer_.reserve(8192);
+        read_buffer_.resize(8192);
+        send_buffer_.reserve(8192);
     }
 
     ~impl() { disconnect_internal(false); }
@@ -144,6 +210,11 @@ public:
     // Non-copyable
     impl(const impl&) = delete;
     impl& operator=(const impl&) = delete;
+
+    void set_shared_ssl_ctx(shared_ssl_ctx_t ctx) {
+        std::lock_guard lock(connection_mutex_);
+        ssl_ctx_ = std::move(ctx);
+    }
 
     // =========================================================================
     // Connection Management
@@ -160,7 +231,7 @@ public:
             return std::unexpected(mllp_error::invalid_configuration);
         }
 
-        increment_stat(&stats_.connect_attempts);
+        connect_attempts_.fetch_add(1, std::memory_order_relaxed);
 
         // Initialize platform networking
         if (auto result = initialize_networking(); !result) {
@@ -238,9 +309,11 @@ public:
         session_info_.remote_port = config_.port;
         session_info_.connected_at = std::chrono::system_clock::now();
         session_info_.tls_enabled = config_.tls.enabled;
+        session_bytes_sent_.store(0, std::memory_order_relaxed);
+        session_bytes_received_.store(0, std::memory_order_relaxed);
 
         connected_ = true;
-        increment_stat(&stats_.connect_successes);
+        connect_successes_.fetch_add(1, std::memory_order_relaxed);
 
         // Record metrics: new connection established
         monitoring::bridge_metrics_collector::instance().record_mllp_connection();
@@ -263,16 +336,11 @@ public:
             SSL_free(ssl_);
             ssl_ = nullptr;
         }
-
-        if (ssl_ctx_) {
-            SSL_CTX_free(ssl_ctx_);
-            ssl_ctx_ = nullptr;
-        }
 #endif
 
         close_socket();
         connected_ = false;
-        receive_buffer_.clear();
+        reset_receive_buffer();
     }
 
     [[nodiscard]] bool is_connected() const noexcept {
@@ -282,7 +350,7 @@ public:
 
     [[nodiscard]] std::expected<void, mllp_error> reconnect() {
         disconnect_internal(true);
-        increment_stat(&stats_.reconnections);
+        reconnections_.fetch_add(1, std::memory_order_relaxed);
         return connect();
     }
 
@@ -308,10 +376,13 @@ public:
         auto start_time = std::chrono::steady_clock::now();
         size_t retry_count = 0;
 
+        frame_message_into(message, send_buffer_);
+
         while (retry_count <= config_.retry_count) {
             if (retry_count > 0) {
-                // Wait before retry with exponential backoff
-                auto delay = config_.retry_delay * (1 << (retry_count - 1));
+                // Wait before retry with bounded exponential backoff (avoid shift UB)
+                size_t shift = std::min<size_t>(retry_count - 1, 10);
+                auto delay = config_.retry_delay * (size_t{1} << shift);
                 std::this_thread::sleep_for(delay);
 
                 // Reconnect
@@ -321,10 +392,9 @@ public:
                 }
             }
 
-            // Frame and send message
-            auto framed = message.frame();
-            if (auto result = send_data(framed); !result) {
-                increment_stat(&stats_.send_errors);
+            // Send framed message
+            if (auto result = send_data(send_buffer_); !result) {
+                send_errors_.fetch_add(1, std::memory_order_relaxed);
                 retry_count++;
                 continue;
             }
@@ -332,24 +402,29 @@ public:
             // Wait for response
             auto response = receive_response();
             if (!response) {
-                increment_stat(&stats_.send_errors);
+                send_errors_.fetch_add(1, std::memory_order_relaxed);
                 retry_count++;
                 continue;
             }
 
             // Calculate round-trip time
             auto end_time = std::chrono::steady_clock::now();
-            auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(
+            auto rtt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                end_time - start_time);
+            auto rtt_us = std::chrono::duration_cast<std::chrono::microseconds>(
                 end_time - start_time);
 
-            // Update statistics
-            increment_stat(&stats_.messages_sent);
-            increment_stat(&stats_.messages_received);
-            update_average_rtt(rtt.count());
+            // Update statistics atomically
+            messages_sent_.fetch_add(1, std::memory_order_relaxed);
+            messages_received_.fetch_add(1, std::memory_order_relaxed);
+            rtt_samples_.fetch_add(1, std::memory_order_relaxed);
+            total_rtt_us_.fetch_add(
+                static_cast<uint64_t>(std::max<int64_t>(0, rtt_us.count())),
+                std::memory_order_relaxed);
 
             send_result result;
             result.response = std::move(*response);
-            result.round_trip_time = rtt;
+            result.round_trip_time = rtt_ms;
             result.retry_count = retry_count;
 
             return result;
@@ -400,13 +475,13 @@ public:
             }
         }
 
-        auto framed = message.frame();
-        if (auto result = send_data(framed); !result) {
-            increment_stat(&stats_.send_errors);
+        frame_message_into(message, send_buffer_);
+        if (auto result = send_data(send_buffer_); !result) {
+            send_errors_.fetch_add(1, std::memory_order_relaxed);
             return result;
         }
 
-        increment_stat(&stats_.messages_sent);
+        messages_sent_.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
 
@@ -417,7 +492,10 @@ public:
     [[nodiscard]] std::optional<mllp_session_info> session_info() const {
         std::shared_lock lock(connection_mutex_);
         if (connected_) {
-            return session_info_;
+            auto info = session_info_;
+            info.bytes_sent = session_bytes_sent_.load(std::memory_order_relaxed);
+            info.bytes_received = session_bytes_received_.load(std::memory_order_relaxed);
+            return info;
         }
         return std::nullopt;
     }
@@ -484,8 +562,22 @@ public:
     }
 
     [[nodiscard]] statistics get_statistics() const {
-        std::lock_guard lock(stats_mutex_);
-        return stats_;
+        statistics s;
+        s.messages_sent = messages_sent_.load(std::memory_order_relaxed);
+        s.messages_received = messages_received_.load(std::memory_order_relaxed);
+        s.bytes_sent = bytes_sent_.load(std::memory_order_relaxed);
+        s.bytes_received = bytes_received_.load(std::memory_order_relaxed);
+        s.send_errors = send_errors_.load(std::memory_order_relaxed);
+        s.connect_attempts = connect_attempts_.load(std::memory_order_relaxed);
+        s.connect_successes = connect_successes_.load(std::memory_order_relaxed);
+        s.reconnections = reconnections_.load(std::memory_order_relaxed);
+        auto samples = rtt_samples_.load(std::memory_order_relaxed);
+        if (samples > 0) {
+            s.avg_round_trip_ms =
+                static_cast<double>(total_rtt_us_.load(std::memory_order_relaxed)) /
+                (1000.0 * static_cast<double>(samples));
+        }
+        return s;
     }
 
 private:
@@ -604,68 +696,16 @@ private:
 
     [[nodiscard]] std::expected<void, mllp_error> perform_tls_handshake() {
 #ifdef PACS_BRIDGE_HAS_OPENSSL
-        // Create SSL context
-        const SSL_METHOD* method = TLS_client_method();
-        ssl_ctx_ = SSL_CTX_new(method);
         if (!ssl_ctx_) {
-            return std::unexpected(mllp_error::connection_failed);
-        }
-
-        // Set minimum TLS version
-        int min_version =
-            (config_.tls.min_version == security::tls_version::tls_1_3)
-                ? TLS1_3_VERSION
-                : TLS1_2_VERSION;
-        SSL_CTX_set_min_proto_version(ssl_ctx_, min_version);
-
-        // Load CA certificate for server verification
-        if (!config_.tls.ca_path.empty()) {
-            if (SSL_CTX_load_verify_locations(
-                    ssl_ctx_, config_.tls.ca_path.string().c_str(),
-                    nullptr) != 1) {
-                SSL_CTX_free(ssl_ctx_);
-                ssl_ctx_ = nullptr;
+            ssl_ctx_ = create_shared_ssl_context(config_);
+            if (!ssl_ctx_) {
                 return std::unexpected(mllp_error::connection_failed);
             }
-        }
-
-        // Load client certificate for mutual TLS
-        if (!config_.tls.cert_path.empty()) {
-            if (SSL_CTX_use_certificate_chain_file(
-                    ssl_ctx_, config_.tls.cert_path.string().c_str()) != 1) {
-                SSL_CTX_free(ssl_ctx_);
-                ssl_ctx_ = nullptr;
-                return std::unexpected(mllp_error::connection_failed);
-            }
-        }
-
-        // Load client private key
-        if (!config_.tls.key_path.empty()) {
-            if (SSL_CTX_use_PrivateKey_file(
-                    ssl_ctx_, config_.tls.key_path.string().c_str(),
-                    SSL_FILETYPE_PEM) != 1) {
-                SSL_CTX_free(ssl_ctx_);
-                ssl_ctx_ = nullptr;
-                return std::unexpected(mllp_error::connection_failed);
-            }
-
-            if (SSL_CTX_check_private_key(ssl_ctx_) != 1) {
-                SSL_CTX_free(ssl_ctx_);
-                ssl_ctx_ = nullptr;
-                return std::unexpected(mllp_error::connection_failed);
-            }
-        }
-
-        // Configure server verification
-        if (config_.tls.verify_peer) {
-            SSL_CTX_set_verify(ssl_ctx_, SSL_VERIFY_PEER, nullptr);
         }
 
         // Create SSL object
-        ssl_ = SSL_new(ssl_ctx_);
+        ssl_ = SSL_new(ssl_ctx_.get());
         if (!ssl_) {
-            SSL_CTX_free(ssl_ctx_);
-            ssl_ctx_ = nullptr;
             return std::unexpected(mllp_error::connection_failed);
         }
 
@@ -682,8 +722,6 @@ private:
         if (SSL_connect(ssl_) <= 0) {
             SSL_free(ssl_);
             ssl_ = nullptr;
-            SSL_CTX_free(ssl_ctx_);
-            ssl_ctx_ = nullptr;
             return std::unexpected(mllp_error::connection_failed);
         }
 
@@ -714,6 +752,23 @@ private:
     // Data Transfer
     // =========================================================================
 
+    static void frame_message_into(const mllp_message& msg, std::vector<uint8_t>& out) {
+        out.resize(msg.content.size() + 3);
+        out[0] = static_cast<uint8_t>(MLLP_START_BYTE);
+        if (!msg.content.empty()) {
+            std::memcpy(out.data() + 1, msg.content.data(), msg.content.size());
+        }
+        out[msg.content.size() + 1] = static_cast<uint8_t>(MLLP_END_BYTE);
+        out[msg.content.size() + 2] = static_cast<uint8_t>(MLLP_CARRIAGE_RETURN);
+    }
+
+    void reset_receive_buffer() noexcept {
+        receive_buffer_.clear();
+        frame_started_ = false;
+        frame_start_pos_ = 0;
+        scan_pos_ = 0;
+    }
+
     [[nodiscard]] std::expected<void, mllp_error>
     send_data(const std::vector<uint8_t>& data) {
         size_t total_sent = 0;
@@ -737,17 +792,17 @@ private:
                 return std::unexpected(mllp_error::socket_error);
             }
 
-            total_sent += static_cast<size_t>(sent);
-            add_stat(&stats_.bytes_sent, static_cast<size_t>(sent));
-            session_info_.bytes_sent += static_cast<size_t>(sent);
+            const auto count = static_cast<size_t>(sent);
+            total_sent += count;
+            bytes_sent_.fetch_add(count, std::memory_order_relaxed);
+            session_bytes_sent_.fetch_add(count, std::memory_order_relaxed);
         }
 
         return {};
     }
 
     [[nodiscard]] std::optional<mllp_message> receive_response() {
-        receive_buffer_.clear();
-        std::vector<uint8_t> read_buffer(4096);
+        reset_receive_buffer();
 
         auto start_time = std::chrono::steady_clock::now();
         auto timeout = config_.io_timeout;
@@ -759,34 +814,35 @@ private:
                 return std::nullopt;
             }
 
-            // Read data
+            // Read data using reusable buffer
             ssize_t bytes_read = 0;
 
 #ifdef PACS_BRIDGE_HAS_OPENSSL
             if (ssl_) {
-                bytes_read = SSL_read(ssl_, read_buffer.data(),
-                                      static_cast<int>(read_buffer.size()));
+                bytes_read = SSL_read(ssl_, read_buffer_.data(),
+                                      static_cast<int>(read_buffer_.size()));
             } else
 #endif
             {
                 bytes_read = ::recv(socket_,
-                                    reinterpret_cast<char*>(read_buffer.data()),
-                                    static_cast<int>(read_buffer.size()), 0);
+                                    reinterpret_cast<char*>(read_buffer_.data()),
+                                    static_cast<int>(read_buffer_.size()), 0);
             }
 
             if (bytes_read <= 0) {
                 return std::nullopt;
             }
 
-            add_stat(&stats_.bytes_received, static_cast<size_t>(bytes_read));
-            session_info_.bytes_received += static_cast<size_t>(bytes_read);
+            const auto count = static_cast<size_t>(bytes_read);
+            bytes_received_.fetch_add(count, std::memory_order_relaxed);
+            session_bytes_received_.fetch_add(count, std::memory_order_relaxed);
 
             // Append to buffer
             receive_buffer_.insert(receive_buffer_.end(),
-                                   read_buffer.begin(),
-                                   read_buffer.begin() + bytes_read);
+                                   read_buffer_.begin(),
+                                   read_buffer_.begin() + bytes_read);
 
-            // Check for complete MLLP message
+            // Check for complete MLLP message using O(N) cursor scan
             auto msg = extract_message();
             if (msg) {
                 return msg;
@@ -795,56 +851,72 @@ private:
     }
 
     [[nodiscard]] std::optional<mllp_message> extract_message() {
-        // Look for start byte
-        auto start_it = std::find(receive_buffer_.begin(), receive_buffer_.end(),
-                                   static_cast<uint8_t>(MLLP_START_BYTE));
-        if (start_it == receive_buffer_.end()) {
+        if (!frame_started_) {
+            if (scan_pos_ >= receive_buffer_.size()) {
+                return std::nullopt;
+            }
+            const void* found = std::memchr(
+                receive_buffer_.data() + scan_pos_,
+                static_cast<uint8_t>(MLLP_START_BYTE),
+                receive_buffer_.size() - scan_pos_);
+            if (!found) {
+                // Discard leading garbage outside an MLLP frame
+                reset_receive_buffer();
+                return std::nullopt;
+            }
+            auto idx = static_cast<size_t>(
+                static_cast<const uint8_t*>(found) - receive_buffer_.data());
+            frame_started_ = true;
+            frame_start_pos_ = idx + 1;
+            scan_pos_ = frame_start_pos_;
+        }
+
+        if (receive_buffer_.size() < frame_start_pos_ + 2) {
             return std::nullopt;
         }
 
-        // Look for end sequence (FS + CR)
-        for (auto it = start_it + 1; it < receive_buffer_.end() - 1; ++it) {
-            if (*it == static_cast<uint8_t>(MLLP_END_BYTE) &&
-                *(it + 1) == static_cast<uint8_t>(MLLP_CARRIAGE_RETURN)) {
-                // Found complete message
+        size_t search_from =
+            (scan_pos_ > frame_start_pos_) ? (scan_pos_ - 1) : frame_start_pos_;
+
+        while (search_from + 1 < receive_buffer_.size()) {
+            const void* found = std::memchr(
+                receive_buffer_.data() + search_from,
+                static_cast<uint8_t>(MLLP_END_BYTE),
+                receive_buffer_.size() - 1 - search_from);
+            if (!found) {
+                scan_pos_ = receive_buffer_.size();
+                return std::nullopt;
+            }
+
+            auto end_idx = static_cast<size_t>(
+                static_cast<const uint8_t*>(found) - receive_buffer_.data());
+            if (receive_buffer_[end_idx + 1] ==
+                static_cast<uint8_t>(MLLP_CARRIAGE_RETURN)) {
                 mllp_message msg;
-                msg.content.assign(start_it + 1, it);
+                msg.content.assign(receive_buffer_.begin() + static_cast<std::ptrdiff_t>(frame_start_pos_),
+                                   receive_buffer_.begin() + static_cast<std::ptrdiff_t>(end_idx));
                 msg.received_at = std::chrono::system_clock::now();
 
-                // Remove processed data from buffer
-                receive_buffer_.erase(receive_buffer_.begin(), it + 2);
-
+                size_t consumed = end_idx + 2;
+                if (consumed >= receive_buffer_.size()) {
+                    reset_receive_buffer();
+                } else {
+                    size_t remaining = receive_buffer_.size() - consumed;
+                    std::memmove(receive_buffer_.data(),
+                                 receive_buffer_.data() + consumed, remaining);
+                    receive_buffer_.resize(remaining);
+                    frame_started_ = false;
+                    frame_start_pos_ = 0;
+                    scan_pos_ = 0;
+                }
                 return msg;
             }
+
+            search_from = end_idx + 1;
         }
 
+        scan_pos_ = receive_buffer_.size();
         return std::nullopt;
-    }
-
-    // =========================================================================
-    // Statistics Helpers
-    // =========================================================================
-
-    void increment_stat(size_t* stat) {
-        std::lock_guard lock(stats_mutex_);
-        (*stat)++;
-    }
-
-    void add_stat(size_t* stat, size_t value) {
-        std::lock_guard lock(stats_mutex_);
-        (*stat) += value;
-    }
-
-    void update_average_rtt(double rtt_ms) {
-        std::lock_guard lock(stats_mutex_);
-        size_t count = stats_.messages_sent;
-        if (count == 0) {
-            stats_.avg_round_trip_ms = rtt_ms;
-        } else {
-            // Running average
-            stats_.avg_round_trip_ms =
-                (stats_.avg_round_trip_ms * (count - 1) + rtt_ms) / count;
-        }
     }
 
     // =========================================================================
@@ -856,10 +928,10 @@ private:
 
     // TLS state
 #ifdef PACS_BRIDGE_HAS_OPENSSL
-    SSL_CTX* ssl_ctx_ = nullptr;
+    shared_ssl_ctx_t ssl_ctx_;
     SSL* ssl_ = nullptr;
 #else
-    void* ssl_ctx_ = nullptr;
+    shared_ssl_ctx_t ssl_ctx_;
     void* ssl_ = nullptr;
 #endif
 
@@ -871,13 +943,28 @@ private:
     // Session info
     static inline std::atomic<uint64_t> session_counter_{0};
     mllp_session_info session_info_;
+    std::atomic<size_t> session_bytes_sent_{0};
+    std::atomic<size_t> session_bytes_received_{0};
 
-    // Receive buffer
+    // Reusable I/O buffers and MLLP framing cursor state
     std::vector<uint8_t> receive_buffer_;
+    std::vector<uint8_t> read_buffer_;
+    std::vector<uint8_t> send_buffer_;
+    bool frame_started_ = false;
+    size_t frame_start_pos_ = 0;
+    size_t scan_pos_ = 0;
 
-    // Statistics
-    mutable std::mutex stats_mutex_;
-    statistics stats_;
+    // Atomic statistics
+    std::atomic<size_t> messages_sent_{0};
+    std::atomic<size_t> messages_received_{0};
+    std::atomic<size_t> bytes_sent_{0};
+    std::atomic<size_t> bytes_received_{0};
+    std::atomic<size_t> send_errors_{0};
+    std::atomic<size_t> connect_attempts_{0};
+    std::atomic<size_t> connect_successes_{0};
+    std::atomic<size_t> reconnections_{0};
+    std::atomic<size_t> rtt_samples_{0};
+    std::atomic<uint64_t> total_rtt_us_{0};
 };
 
 // =============================================================================
@@ -969,13 +1056,24 @@ mllp_client::statistics mllp_client::get_statistics() const {
 class mllp_connection_pool::impl {
 public:
     explicit impl(const mllp_pool_config& config) : config_(config) {
-        // Pre-create minimum connections
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+        if (config_.client_config.tls.enabled) {
+            shared_ssl_ctx_ = create_shared_ssl_context(config_.client_config);
+        }
+#endif
+
+        // Pre-create up to min_connections without unbounded retries on failure
         for (size_t i = 0; i < config_.min_connections; ++i) {
-            create_connection();
+            auto client = make_client();
+            if (!client->connect()) {
+                break;
+            }
+            idle_connections_.push(std::move(client));
+            total_created_++;
         }
 
         // Start health check
-        running_ = true;
+        running_.store(true, std::memory_order_release);
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
         if (config_.executor) {
             schedule_health_check();
@@ -988,13 +1086,23 @@ public:
     }
 
     ~impl() {
-        running_ = false;
+        {
+            std::lock_guard lock(mutex_);
+            running_.store(false, std::memory_order_release);
+        }
         cv_.notify_all();
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
-        // Wait for executor-based health check to complete
-        if (config_.executor && health_check_future_.valid()) {
-            health_check_future_.wait_for(std::chrono::seconds{5});
+        // Wait for executor-based health check to complete safely
+        if (config_.executor) {
+            std::future<void> pending_future;
+            {
+                std::lock_guard flock(future_mutex_);
+                pending_future = std::move(health_check_future_);
+            }
+            if (pending_future.valid()) {
+                pending_future.wait_for(std::chrono::seconds{5});
+            }
         }
 #endif
 
@@ -1002,12 +1110,16 @@ public:
             health_check_thread_.join();
         }
 
-        // Close all connections
-        std::lock_guard lock(mutex_);
-        // std::queue doesn't have clear(), swap with empty queue
-        std::queue<std::unique_ptr<mllp_client>> empty_queue;
-        idle_connections_.swap(empty_queue);
-        active_connections_.clear();
+        // Move connections out under lock, then destroy outside lock
+        std::queue<std::unique_ptr<mllp_client>> to_close;
+        {
+            std::lock_guard lock(mutex_);
+            idle_connections_.swap(to_close);
+            active_connections_.clear();
+        }
+        while (!to_close.empty()) {
+            to_close.pop();
+        }
     }
 
     [[nodiscard]] std::expected<mllp_client::send_result, mllp_error>
@@ -1039,12 +1151,25 @@ public:
     }
 
 private:
-    void create_connection() {
+    std::unique_ptr<mllp_client> make_client() {
         auto client = std::make_unique<mllp_client>(config_.client_config);
-        if (client->connect()) {
-            idle_connections_.push(std::move(client));
-            total_created_++;
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+        if (config_.client_config.tls.enabled) {
+            shared_ssl_ctx_t ctx;
+            {
+                std::lock_guard ctx_lock(ssl_ctx_mutex_);
+                if (!shared_ssl_ctx_) {
+                    shared_ssl_ctx_ =
+                        create_shared_ssl_context(config_.client_config);
+                }
+                ctx = shared_ssl_ctx_;
+            }
+            if (ctx) {
+                client->pimpl_->set_shared_ssl_ctx(std::move(ctx));
+            }
         }
+#endif
+        return client;
     }
 
     [[nodiscard]] std::unique_ptr<mllp_client> acquire_connection() {
@@ -1052,20 +1177,21 @@ private:
 
         waiting_count_++;
 
-        // Wait for available connection with timeout
+        // Wait for available connection or free capacity slot
         bool available = cv_.wait_for(lock, std::chrono::seconds{30}, [this] {
-            return !running_ || !idle_connections_.empty() ||
-                   (idle_connections_.size() + active_connections_.size()) <
-                       config_.max_connections;
+            return !running_.load(std::memory_order_acquire) ||
+                   !idle_connections_.empty() ||
+                   (idle_connections_.size() + active_connections_.size() +
+                    pending_creates_) < config_.max_connections;
         });
 
         waiting_count_--;
 
-        if (!running_ || !available) {
+        if (!running_.load(std::memory_order_acquire) || !available) {
             return nullptr;
         }
 
-        // Get idle connection or create new one
+        // Get idle connection if available
         if (!idle_connections_.empty()) {
             auto client = std::move(idle_connections_.front());
             idle_connections_.pop();
@@ -1073,15 +1199,32 @@ private:
             return client;
         }
 
-        // Create new connection if under limit
-        if (active_connections_.size() < config_.max_connections) {
-            auto client =
-                std::make_unique<mllp_client>(config_.client_config);
-            if (client->connect()) {
-                total_created_++;
-                active_connections_.insert(client.get());
-                return client;
+        // Reserve a creation slot and perform network connect outside mutex_
+        if ((idle_connections_.size() + active_connections_.size() +
+             pending_creates_) < config_.max_connections) {
+            pending_creates_++;
+            lock.unlock();
+
+            auto client = make_client();
+            bool connected = client->connect().has_value();
+
+            lock.lock();
+            pending_creates_--;
+
+            if (!connected) {
+                cv_.notify_one();
+                return nullptr;
             }
+
+            if (!running_.load(std::memory_order_acquire)) {
+                total_closed_++;
+                cv_.notify_all();
+                return nullptr;
+            }
+
+            total_created_++;
+            active_connections_.insert(client.get());
+            return client;
         }
 
         return nullptr;
@@ -1090,14 +1233,94 @@ private:
     void release_connection(std::unique_ptr<mllp_client> client) {
         if (!client) return;
 
-        std::lock_guard lock(mutex_);
-        active_connections_.erase(client.get());
+        std::unique_ptr<mllp_client> discarded;
+        {
+            std::lock_guard lock(mutex_);
+            active_connections_.erase(client.get());
 
-        if (client->is_connected() && running_) {
-            idle_connections_.push(std::move(client));
-            cv_.notify_one();
-        } else {
+            if (client->is_connected() && running_.load(std::memory_order_acquire)) {
+                idle_connections_.push(std::move(client));
+                cv_.notify_one();
+                return;
+            }
+
+            discarded = std::move(client);
             total_closed_++;
+            cv_.notify_one();
+        }
+        // Destroy disconnected client outside mutex_
+        discarded.reset();
+    }
+
+    void perform_health_check() {
+        std::vector<std::unique_ptr<mllp_client>> stale_clients;
+        size_t deficit = 0;
+
+        {
+            std::lock_guard lock(mutex_);
+            if (!running_.load(std::memory_order_acquire)) {
+                return;
+            }
+
+            // Separate healthy vs stale idle connections under lock
+            std::queue<std::unique_ptr<mllp_client>> valid_connections;
+            while (!idle_connections_.empty()) {
+                auto client = std::move(idle_connections_.front());
+                idle_connections_.pop();
+
+                if (client->is_connected()) {
+                    valid_connections.push(std::move(client));
+                } else {
+                    stale_clients.push_back(std::move(client));
+                    total_closed_++;
+                }
+            }
+            idle_connections_ = std::move(valid_connections);
+
+            size_t current_total = idle_connections_.size() +
+                                   active_connections_.size() +
+                                   pending_creates_;
+            size_t target = std::min(config_.min_connections, config_.max_connections);
+            if (current_total < target) {
+                deficit = target - current_total;
+                pending_creates_ += deficit;
+            }
+        }
+
+        // Close stale connections outside mutex_
+        stale_clients.clear();
+
+        // Replenish up to deficit outside mutex_, capping on first connect failure
+        size_t remaining_slots = deficit;
+        for (size_t i = 0; i < deficit; ++i) {
+            if (!running_.load(std::memory_order_acquire)) {
+                break;
+            }
+
+            auto client = make_client();
+            if (!client->connect()) {
+                // Stop retrying this cycle if backend is unreachable
+                break;
+            }
+
+            std::lock_guard lock(mutex_);
+            if (remaining_slots > 0) {
+                pending_creates_--;
+                remaining_slots--;
+            }
+            if (running_.load(std::memory_order_acquire)) {
+                total_created_++;
+                idle_connections_.push(std::move(client));
+                cv_.notify_one();
+            } else {
+                total_closed_++;
+            }
+        }
+
+        if (remaining_slots > 0) {
+            std::lock_guard lock(mutex_);
+            pending_creates_ -= remaining_slots;
+            cv_.notify_all();
         }
     }
 
@@ -1106,7 +1329,7 @@ private:
      * @brief Schedule health check using IExecutor with delayed execution
      */
     void schedule_health_check() {
-        if (!running_ || !config_.executor) {
+        if (!running_.load(std::memory_order_acquire) || !config_.executor) {
             return;
         }
 
@@ -1114,41 +1337,21 @@ private:
             config_.health_check_interval);
 
         auto job = std::make_unique<mllp_health_check_job>([this]() {
-            if (!running_) {
+            if (!running_.load(std::memory_order_acquire)) {
                 return;
             }
 
-            // Perform health check
-            {
-                std::lock_guard lock(mutex_);
+            perform_health_check();
 
-                // Check and close idle connections that are stale
-                std::queue<std::unique_ptr<mllp_client>> valid_connections;
-
-                while (!idle_connections_.empty()) {
-                    auto client = std::move(idle_connections_.front());
-                    idle_connections_.pop();
-
-                    if (client->is_connected()) {
-                        valid_connections.push(std::move(client));
-                    } else {
-                        total_closed_++;
-                    }
-                }
-
-                idle_connections_ = std::move(valid_connections);
-
-                // Ensure minimum connections
-                while (idle_connections_.size() + active_connections_.size() <
-                       config_.min_connections) {
-                    create_connection();
-                }
+            if (running_.load(std::memory_order_acquire)) {
+                schedule_health_check();
             }
-
-            // Reschedule next health check
-            schedule_health_check();
         });
 
+        std::lock_guard flock(future_mutex_);
+        if (!running_.load(std::memory_order_acquire)) {
+            return;
+        }
         auto result = config_.executor->execute_delayed(std::move(job), delay);
         if (result.is_ok()) {
             health_check_future_ = std::move(result.value());
@@ -1157,34 +1360,18 @@ private:
 #endif  // PACS_BRIDGE_STANDALONE_BUILD
 
     void health_check_loop() {
-        while (running_) {
-            std::this_thread::sleep_for(config_.health_check_interval);
-
-            if (!running_) break;
-
-            std::lock_guard lock(mutex_);
-
-            // Check and close idle connections that are stale
-            std::queue<std::unique_ptr<mllp_client>> valid_connections;
-
-            while (!idle_connections_.empty()) {
-                auto client = std::move(idle_connections_.front());
-                idle_connections_.pop();
-
-                if (client->is_connected()) {
-                    valid_connections.push(std::move(client));
-                } else {
-                    total_closed_++;
+        while (running_.load(std::memory_order_acquire)) {
+            {
+                std::unique_lock lock(mutex_);
+                cv_.wait_for(lock, config_.health_check_interval, [this] {
+                    return !running_.load(std::memory_order_acquire);
+                });
+                if (!running_.load(std::memory_order_acquire)) {
+                    break;
                 }
             }
 
-            idle_connections_ = std::move(valid_connections);
-
-            // Ensure minimum connections
-            while (idle_connections_.size() + active_connections_.size() <
-                   config_.min_connections) {
-                create_connection();
-            }
+            perform_health_check();
         }
     }
 
@@ -1194,12 +1381,19 @@ private:
 
     std::queue<std::unique_ptr<mllp_client>> idle_connections_;
     std::set<mllp_client*> active_connections_;
+    size_t pending_creates_ = 0;
 
     std::atomic<bool> running_{false};
     std::thread health_check_thread_;
 
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+    std::mutex ssl_ctx_mutex_;
+    shared_ssl_ctx_t shared_ssl_ctx_;
+#endif
+
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
-    // Future for tracking executor-based health check job
+    // Mutex-protected future for tracking executor-based health check job
+    std::mutex future_mutex_;
     std::future<void> health_check_future_;
 #endif
 

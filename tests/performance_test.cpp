@@ -763,6 +763,102 @@ bool test_integration_thread_pool_with_parser() {
     return true;
 }
 
+bool test_work_stealing_queue_overflow_and_steal() {
+    constexpr int kCount = 500;
+    work_stealing_queue<std::function<void()>> q(4);
+
+    std::vector<std::atomic<int>> seen(kCount);
+    for (auto& s : seen) {
+        s.store(0, std::memory_order_relaxed);
+    }
+    std::atomic<int> remaining{kCount};
+    std::atomic<int> executed{0};
+
+    std::vector<std::thread> stealers;
+    for (int t = 0; t < 3; ++t) {
+        stealers.emplace_back([&]() {
+            while (remaining.load(std::memory_order_acquire) > 0) {
+                if (auto task = q.steal()) {
+                    (*task)();
+                    executed.fetch_add(1, std::memory_order_relaxed);
+                    remaining.fetch_sub(1, std::memory_order_release);
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+        });
+    }
+
+    // Owner thread pushes far past initial capacity (4 -> 8 -> ... -> 512)
+    for (int i = 0; i < kCount; ++i) {
+        q.push([&seen, i]() {
+            seen[static_cast<size_t>(i)].fetch_add(1, std::memory_order_relaxed);
+        });
+    }
+
+    while (auto task = q.pop()) {
+        (*task)();
+        executed.fetch_add(1, std::memory_order_relaxed);
+        remaining.fetch_sub(1, std::memory_order_release);
+    }
+
+    for (auto& st : stealers) {
+        st.join();
+    }
+
+    TEST_ASSERT(executed.load() == kCount,
+                "All tasks must execute after queue grow overflow");
+    for (int i = 0; i < kCount; ++i) {
+        TEST_ASSERT(seen[static_cast<size_t>(i)].load() == 1,
+                    "Each pushed task must execute exactly once");
+    }
+
+    return true;
+}
+
+bool test_zero_copy_parser_inline_and_many_segments() {
+    // 1) <= 16 segments inline array lookup path
+    std::string inline_msg =
+        "MSH|^~\\&|HIS|HOSP|PACS|RAD|20260101120000||ORU^R01|CTL1|P|2.4\r"
+        "PID|1||PAT001||DOE^JOHN\r"
+        "OBR|1||ORD1|CTCHEST^CT Chest\r"
+        "OBX|1|NM|101||10\r"
+        "OBX|2|NM|102||20\r";
+    auto parsed_inline = zero_copy_parser::parse(inline_msg);
+    TEST_ASSERT(parsed_inline.has_value(), "Inline segment parse should succeed");
+    TEST_ASSERT(parsed_inline->segment_count() == 5, "Expected 5 segments");
+    TEST_ASSERT(parsed_inline->has_segment("PID"), "PID present");
+    auto obxs_inline = parsed_inline->segments("OBX");
+    TEST_ASSERT(obxs_inline.size() == 2, "2 OBX segments");
+    TEST_ASSERT(obxs_inline[0].field(5).value == "10", "OBX.5 mismatch");
+
+    // 2) > 32 segments hash map overflow lookup path (45 segments total)
+    std::string large_msg =
+        "MSH|^~\\&|HIS|HOSP|PACS|RAD|20260101120000||ORU^R01|CTL2|P|2.4\r"
+        "PID|1||PAT002||SMITH^JANE\r"
+        "PV1|1|O\r"
+        "ORC|RE|ORD2\r"
+        "OBR|1||ORD2|MRI^Brain\r";
+    for (int i = 1; i <= 40; ++i) {
+        large_msg += "OBX|" + std::to_string(i) + "|NM|CODE" +
+                     std::to_string(i) + "||" + std::to_string(i * 10) + "\r";
+    }
+    auto parsed_large = zero_copy_parser::parse(large_msg);
+    TEST_ASSERT(parsed_large.has_value(), "Large segment parse should succeed");
+    TEST_ASSERT(parsed_large->segment_count() == 45, "Expected 45 segments");
+    TEST_ASSERT(parsed_large->has_segment("OBR"), "OBR present in large msg");
+    TEST_ASSERT(!parsed_large->has_segment("ZZZ"), "ZZZ absent in large msg");
+    auto obxs = parsed_large->segments("OBX");
+    TEST_ASSERT(obxs.size() == 40, "Expected 40 OBX segments");
+    TEST_ASSERT(obxs[39].field(5).value == "400", "Last OBX.5 value mismatch");
+    auto pid_large = parsed_large->segment("PID");
+    TEST_ASSERT(pid_large.has_value(), "PID segment lookup failed in large msg");
+    TEST_ASSERT(pid_large->component(5, 1).value == "SMITH",
+                "PID.5.1 mismatch in large msg");
+
+    return true;
+}
+
 }  // namespace pacs::bridge::performance::test
 
 // =============================================================================
@@ -828,6 +924,10 @@ int main() {
     std::cout << "\n--- Integration Tests ---" << std::endl;
     RUN_TEST(test_integration_parser_with_pool);
     RUN_TEST(test_integration_thread_pool_with_parser);
+
+    std::cout << "\n--- Regression Tests ---" << std::endl;
+    RUN_TEST(test_work_stealing_queue_overflow_and_steal);
+    RUN_TEST(test_zero_copy_parser_inline_and_many_segments);
 
     // Summary
     std::cout << "\n==================================" << std::endl;

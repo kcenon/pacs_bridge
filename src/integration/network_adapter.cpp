@@ -92,7 +92,7 @@ public:
         // Wait for connection with timeout
         auto status = connect_future.wait_for(config.connect_timeout);
         if (status == std::future_status::timeout) {
-            client_->stop_client();
+            (void)client_->stop_client();
             last_error_ = "Connection timeout";
             return false;
         }
@@ -107,7 +107,7 @@ public:
             return;
         }
 
-        client_->stop_client();
+        (void)client_->stop_client();
         connected_.store(false, std::memory_order_release);
     }
 
@@ -267,7 +267,7 @@ public:
         // Wait for connection with timeout
         auto status = connect_future.wait_for(config.connect_timeout);
         if (status == std::future_status::timeout) {
-            client_->stop_client();
+            (void)client_->stop_client();
             last_error_ = "TLS connection timeout";
             return false;
         }
@@ -282,7 +282,7 @@ public:
             return;
         }
 
-        client_->stop_client();
+        (void)client_->stop_client();
         connected_.store(false, std::memory_order_release);
     }
 

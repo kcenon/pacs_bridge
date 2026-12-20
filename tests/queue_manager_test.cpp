@@ -17,7 +17,9 @@
 
 #include <chrono>
 #include <filesystem>
+#include <set>
 #include <thread>
+#include <unordered_set>
 
 namespace pacs::bridge::router {
 namespace {
@@ -968,6 +970,108 @@ TEST_F(WorkerThreadTest, WorkersHandleMultipleMessages) {
 
     queue.stop_workers();
     queue.stop();
+}
+
+TEST_F(QueueOperationsTest, ThreadSafeUniqueMessageIds) {
+    constexpr int kThreads = 4;
+    constexpr int kPerThread = 50;
+
+    std::mutex ids_mutex;
+    std::unordered_set<std::string> ids;
+    std::vector<std::thread> threads;
+
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&]() {
+            std::vector<std::string> local_ids;
+            local_ids.reserve(kPerThread);
+            for (int i = 0; i < kPerThread; ++i) {
+                auto res = queue_->enqueue("RIS", "ID_GEN_TEST");
+                if (res.has_value()) {
+                    local_ids.push_back(std::move(*res));
+                }
+            }
+            std::lock_guard<std::mutex> lock(ids_mutex);
+            for (const auto& id : local_ids) {
+                ids.insert(id);
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+
+    EXPECT_EQ(ids.size(), static_cast<size_t>(kThreads * kPerThread));
+    EXPECT_EQ(queue_->queue_depth(),
+              static_cast<size_t>(kThreads * kPerThread));
+    for (const auto& id : ids) {
+        EXPECT_EQ(id.size(), 24u);
+    }
+}
+
+TEST_F(QueueOperationsTest, ConcurrentMultiWorkerDequeueNoDuplicates) {
+    constexpr int kMessages = 120;
+    for (int i = 0; i < kMessages; ++i) {
+        ASSERT_EXPECTED_OK(
+            queue_->enqueue("RIS", "CONC_MSG_" + std::to_string(i)));
+    }
+    EXPECT_EQ(queue_->queue_depth(), static_cast<size_t>(kMessages));
+
+    std::mutex seen_mutex;
+    std::set<std::string> seen_payloads;
+    std::atomic<int> total_dequeued{0};
+    std::atomic<int> duplicate_count{0};
+
+    constexpr int kWorkers = 4;
+    std::vector<std::thread> workers;
+    for (int w = 0; w < kWorkers; ++w) {
+        workers.emplace_back([&]() {
+            while (true) {
+                auto msg = queue_->dequeue("RIS");
+                if (!msg.has_value()) {
+                    if (total_dequeued.load(std::memory_order_acquire) >=
+                            kMessages ||
+                        queue_->queue_depth() == 0) {
+                        break;
+                    }
+                    std::this_thread::yield();
+                    continue;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(seen_mutex);
+                    if (!seen_payloads.insert(msg->payload).second) {
+                        duplicate_count.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                EXPECT_EXPECTED_OK(queue_->ack(msg->id));
+                total_dequeued.fetch_add(1, std::memory_order_release);
+            }
+        });
+    }
+    for (auto& w : workers) {
+        w.join();
+    }
+
+    EXPECT_EQ(duplicate_count.load(), 0);
+    EXPECT_EQ(total_dequeued.load(), kMessages);
+    EXPECT_EQ(seen_payloads.size(), static_cast<size_t>(kMessages));
+    EXPECT_EQ(queue_->queue_depth(), 0u);
+}
+
+TEST_F(QueueOperationsTest, AckPendingAndNonExistentQueueDepth) {
+    auto id1 = queue_->enqueue("RIS", "DIRECT_ACK_1");
+    auto id2 = queue_->enqueue("RIS", "DIRECT_ACK_2");
+    ASSERT_EXPECTED_OK(id1);
+    ASSERT_EXPECTED_OK(id2);
+    EXPECT_EQ(queue_->queue_depth(), 2u);
+
+    // Direct ack of a pending message must decrement queue depth accurately
+    EXPECT_EXPECTED_OK(queue_->ack(*id1));
+    EXPECT_EQ(queue_->queue_depth(), 1u);
+
+    auto missing = queue_->ack("missing_id_000");
+    EXPECT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error(), queue_error::message_not_found);
+    EXPECT_EQ(queue_->queue_depth(), 1u);
 }
 
 }  // namespace

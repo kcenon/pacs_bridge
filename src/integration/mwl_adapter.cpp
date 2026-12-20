@@ -376,9 +376,9 @@ private:
 namespace {
 
 // Convert mwl_item to pacs_system worklist_item
-[[nodiscard]] pacs::storage::worklist_item
+[[nodiscard]] kcenon::pacs::storage::worklist_item
 to_worklist_item(const mapping::mwl_item& item) {
-    pacs::storage::worklist_item wl;
+    kcenon::pacs::storage::worklist_item wl;
 
     // Patient information
     wl.patient_id = item.patient.patient_id;
@@ -430,7 +430,7 @@ to_worklist_item(const mapping::mwl_item& item) {
 
 // Convert pacs_system worklist_item to mwl_item
 [[nodiscard]] mapping::mwl_item
-from_worklist_item(const pacs::storage::worklist_item& wl) {
+from_worklist_item(const kcenon::pacs::storage::worklist_item& wl) {
     mapping::mwl_item item;
 
     // Patient information
@@ -471,10 +471,10 @@ from_worklist_item(const pacs::storage::worklist_item& wl) {
 }
 
 // Merge non-empty fields from updates into existing worklist_item
-[[nodiscard]] pacs::storage::worklist_item
-merge_worklist_item(const pacs::storage::worklist_item& existing,
-                    const pacs::storage::worklist_item& updates) {
-    pacs::storage::worklist_item merged = existing;
+[[nodiscard]] kcenon::pacs::storage::worklist_item
+merge_worklist_item(const kcenon::pacs::storage::worklist_item& existing,
+                    const kcenon::pacs::storage::worklist_item& updates) {
+    kcenon::pacs::storage::worklist_item merged = existing;
 
     // Patient information
     if (!updates.patient_id.empty()) merged.patient_id = updates.patient_id;
@@ -509,9 +509,9 @@ merge_worklist_item(const pacs::storage::worklist_item& existing,
 }
 
 // Convert mwl_query_filter to pacs_system worklist_query
-[[nodiscard]] pacs::storage::worklist_query
+[[nodiscard]] kcenon::pacs::storage::worklist_query
 to_worklist_query(const mwl_query_filter& filter) {
-    pacs::storage::worklist_query query;
+    kcenon::pacs::storage::worklist_query query;
 
     if (filter.patient_id && !filter.patient_id->empty()) {
         query.patient_id = *filter.patient_id;
@@ -597,18 +597,18 @@ parse_date_to_timepoint(std::string_view date_str) {
 class pacs_mwl_adapter final : public mwl_adapter {
 public:
     explicit pacs_mwl_adapter(const std::string& database_path) {
-        auto db_result = pacs::storage::index_database::open(database_path);
+        auto db_result = kcenon::pacs::storage::index_database::open(database_path);
         if (db_result.is_err()) {
             std::cerr << "pacs_mwl_adapter: failed to open database '"
                       << database_path
                       << "' - adapter will be non-functional" << std::endl;
             return;
         }
-        db_ = std::shared_ptr<pacs::storage::index_database>(
+        db_ = std::shared_ptr<kcenon::pacs::storage::index_database>(
             db_result.value().release());
     }
 
-    explicit pacs_mwl_adapter(std::shared_ptr<pacs::storage::index_database> db)
+    explicit pacs_mwl_adapter(std::shared_ptr<kcenon::pacs::storage::index_database> db)
         : db_(std::move(db)) {}
 
     ~pacs_mwl_adapter() override = default;
@@ -651,7 +651,7 @@ public:
         }
 
         // Find existing entry
-        pacs::storage::worklist_query query;
+        kcenon::pacs::storage::worklist_query query;
         query.accession_no = std::string(accession_number);
         query.include_all_status = true;
 
@@ -693,7 +693,7 @@ public:
         }
 
         // Find entry to get step_id
-        pacs::storage::worklist_query query;
+        kcenon::pacs::storage::worklist_query query;
         query.accession_no = std::string(accession_number);
         query.include_all_status = true;
 
@@ -745,7 +745,7 @@ public:
             return std::unexpected(mwl_adapter_error::invalid_data);
         }
 
-        pacs::storage::worklist_query query;
+        kcenon::pacs::storage::worklist_query query;
         query.accession_no = std::string(accession_number);
         query.include_all_status = true;
         query.limit = 1;
@@ -767,7 +767,7 @@ public:
             return false;
         }
 
-        pacs::storage::worklist_query query;
+        kcenon::pacs::storage::worklist_query query;
         query.accession_no = std::string(accession_number);
         query.include_all_status = true;
         query.limit = 1;
@@ -804,7 +804,7 @@ public:
     }
 
 private:
-    std::shared_ptr<pacs::storage::index_database> db_;
+    std::shared_ptr<kcenon::pacs::storage::index_database> db_;
 };
 
 #endif  // PACS_BRIDGE_HAS_PACS_SYSTEM
@@ -835,7 +835,7 @@ create_mwl_adapter(const std::string& database_path) {
 
 #ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
 std::shared_ptr<mwl_adapter>
-create_mwl_adapter(std::shared_ptr<pacs::storage::index_database> db) {
+create_mwl_adapter(std::shared_ptr<kcenon::pacs::storage::index_database> db) {
     if (db && db->is_open()) {
         return std::make_shared<pacs_mwl_adapter>(std::move(db));
     }

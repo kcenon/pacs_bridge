@@ -28,7 +28,7 @@
 
 // Forward declaration for shared database support
 #ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
-namespace pacs::storage {
+namespace kcenon::pacs::storage {
 class index_database;
 }
 #endif
@@ -480,7 +480,7 @@ create_pacs_adapter(const pacs_config& config);
  */
 [[nodiscard]] std::shared_ptr<pacs_adapter>
 create_pacs_adapter(const pacs_config& config,
-                    std::shared_ptr<pacs::storage::index_database> db);
+                    std::shared_ptr<kcenon::pacs::storage::index_database> db);
 #endif
 
 }  // namespace pacs::bridge::integration

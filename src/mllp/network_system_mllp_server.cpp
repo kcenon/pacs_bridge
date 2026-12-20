@@ -18,6 +18,7 @@
 #include <kcenon/network/interfaces/i_session.h>
 
 #include <algorithm>
+#include <cstring>
 
 namespace pacs::bridge::mllp {
 
@@ -35,10 +36,13 @@ network_system_session::network_system_session(
     , session_id_(session_id)
     , remote_addr_(std::move(remote_addr))
     , remote_port_(remote_port)
+    , connected_at_(std::chrono::system_clock::now())
+    , last_activity_ns_(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              connected_at_.time_since_epoch())
+              .count())
     , active_count_(std::move(active_count))
 {
-    stats_.connected_at = std::chrono::system_clock::now();
-    stats_.last_activity = stats_.connected_at;
 
     // Bridge async callbacks -> synchronous receive buffer.
     if (session_) {
@@ -78,6 +82,18 @@ network_system_session::~network_system_session() {
 std::expected<std::vector<uint8_t>, network_error>
 network_system_session::receive(size_t max_bytes,
                                 std::chrono::milliseconds timeout) {
+    std::vector<uint8_t> result(max_bytes);
+    auto count = receive_into(result, timeout);
+    if (!count) {
+        return std::unexpected(count.error());
+    }
+    result.resize(*count);
+    return result;
+}
+
+std::expected<size_t, network_error>
+network_system_session::receive_into(std::span<uint8_t> buffer,
+                                     std::chrono::milliseconds timeout) {
     std::unique_lock lock(buffer_mutex_);
 
     auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -99,22 +115,28 @@ network_system_session::receive(size_t max_bytes,
         return std::unexpected(network_error::connection_closed);
     }
 
-    size_t to_read = std::min(max_bytes, receive_buffer_.size());
-    std::vector<uint8_t> result(
-        receive_buffer_.begin(),
-        receive_buffer_.begin() + static_cast<ptrdiff_t>(to_read));
-    receive_buffer_.erase(
-        receive_buffer_.begin(),
-        receive_buffer_.begin() + static_cast<ptrdiff_t>(to_read));
-
-    {
-        std::lock_guard stats_lock(stats_mutex_);
-        stats_.bytes_received += to_read;
-        stats_.messages_received++;
-        stats_.last_activity = std::chrono::system_clock::now();
+    if (buffer.empty()) {
+        return size_t{0};
     }
 
-    return result;
+    size_t to_read = std::min(buffer.size(), receive_buffer_.size());
+    std::memcpy(buffer.data(), receive_buffer_.data(), to_read);
+    if (to_read == receive_buffer_.size()) {
+        receive_buffer_.clear();
+    } else {
+        receive_buffer_.erase(
+            receive_buffer_.begin(),
+            receive_buffer_.begin() + static_cast<ptrdiff_t>(to_read));
+    }
+
+    bytes_received_.fetch_add(to_read, std::memory_order_relaxed);
+    messages_received_.fetch_add(1, std::memory_order_relaxed);
+    auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    last_activity_ns_.store(now_ns, std::memory_order_relaxed);
+
+    return to_read;
 }
 
 std::expected<size_t, network_error>
@@ -131,12 +153,12 @@ network_system_session::send(std::span<const uint8_t> data) {
         return std::unexpected(network_error::socket_error);
     }
 
-    {
-        std::lock_guard lock(stats_mutex_);
-        stats_.bytes_sent += bytes;
-        stats_.messages_sent++;
-        stats_.last_activity = std::chrono::system_clock::now();
-    }
+    bytes_sent_.fetch_add(bytes, std::memory_order_relaxed);
+    messages_sent_.fetch_add(1, std::memory_order_relaxed);
+    auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    last_activity_ns_.store(now_ns, std::memory_order_relaxed);
 
     return bytes;
 }
@@ -163,8 +185,17 @@ bool network_system_session::is_open() const noexcept {
 }
 
 session_stats network_system_session::get_stats() const noexcept {
-    std::lock_guard lock(stats_mutex_);
-    return stats_;
+    session_stats s;
+    s.bytes_received = bytes_received_.load(std::memory_order_relaxed);
+    s.bytes_sent = bytes_sent_.load(std::memory_order_relaxed);
+    s.messages_received = messages_received_.load(std::memory_order_relaxed);
+    s.messages_sent = messages_sent_.load(std::memory_order_relaxed);
+    s.connected_at = connected_at_;
+    s.last_activity = std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_relaxed))));
+    return s;
 }
 
 std::string network_system_session::remote_address() const noexcept {

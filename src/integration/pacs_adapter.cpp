@@ -13,6 +13,12 @@
 #include <mutex>
 #include <unordered_map>
 
+#ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
+#include <kcenon/pacs/storage/index_database.h>
+#include <kcenon/pacs/storage/instance_record.h>
+#include <kcenon/pacs/storage/mpps_record.h>
+#endif
+
 namespace pacs::bridge::integration {
 
 // =============================================================================
@@ -296,10 +302,6 @@ private:
 
 #ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
 
-#include <kcenon/pacs/storage/index_database.h>
-#include <kcenon/pacs/storage/instance_record.h>
-#include <kcenon/pacs/storage/mpps_record.h>
-
 namespace {
 
 // =============================================================================
@@ -361,21 +363,21 @@ parse_datetime_string(std::string_view dt_str) {
 // MPPS Status Mapping
 // =============================================================================
 
-pacs::storage::mpps_status map_status_to_pacs(std::string_view status) {
+kcenon::pacs::storage::mpps_status map_status_to_pacs(std::string_view status) {
     if (status == "COMPLETED") {
-        return pacs::storage::mpps_status::completed;
+        return kcenon::pacs::storage::mpps_status::completed;
     }
     if (status == "DISCONTINUED") {
-        return pacs::storage::mpps_status::discontinued;
+        return kcenon::pacs::storage::mpps_status::discontinued;
     }
-    return pacs::storage::mpps_status::in_progress;
+    return kcenon::pacs::storage::mpps_status::in_progress;
 }
 
-std::string map_status_from_pacs(pacs::storage::mpps_status status) {
+std::string map_status_from_pacs(kcenon::pacs::storage::mpps_status status) {
     switch (status) {
-        case pacs::storage::mpps_status::completed:
+        case kcenon::pacs::storage::mpps_status::completed:
             return "COMPLETED";
-        case pacs::storage::mpps_status::discontinued:
+        case kcenon::pacs::storage::mpps_status::discontinued:
             return "DISCONTINUED";
         default:
             return "IN PROGRESS";
@@ -386,12 +388,13 @@ std::string map_status_from_pacs(pacs::storage::mpps_status status) {
 // MPPS Record Conversion
 // =============================================================================
 
-pacs::storage::mpps_record
+kcenon::pacs::storage::mpps_record
 to_pacs_mpps_record(const mpps_record& record) {
-    pacs::storage::mpps_record pacs_rec;
+    kcenon::pacs::storage::mpps_record pacs_rec;
 
     pacs_rec.mpps_uid = record.sop_instance_uid;
-    pacs_rec.status = map_status_to_pacs(record.status);
+    pacs_rec.status =
+        kcenon::pacs::storage::to_string(map_status_to_pacs(record.status));
     pacs_rec.start_datetime = format_datetime_string(record.start_datetime);
 
     if (record.end_datetime) {
@@ -406,22 +409,34 @@ to_pacs_mpps_record(const mpps_record& record) {
     pacs_rec.scheduled_step_id = record.scheduled_procedure_step_id;
     pacs_rec.requested_proc_id = record.requested_procedure_id;
 
-    // Convert series UIDs to performed_series_info
-    for (const auto& uid : record.series_instance_uids) {
-        pacs::storage::performed_series_info info;
-        info.series_uid = uid;
-        pacs_rec.performed_series.push_back(std::move(info));
+    // Serialize series UIDs as JSON array
+    if (!record.series_instance_uids.empty()) {
+        std::string json = "[";
+        for (size_t i = 0; i < record.series_instance_uids.size(); ++i) {
+            if (i > 0) {
+                json += ',';
+            }
+            json += '"';
+            json += record.series_instance_uids[i];
+            json += '"';
+        }
+        json += ']';
+        pacs_rec.performed_series = std::move(json);
     }
 
     return pacs_rec;
 }
 
 mpps_record
-from_pacs_mpps_record(const pacs::storage::mpps_record& pacs_rec) {
+from_pacs_mpps_record(const kcenon::pacs::storage::mpps_record& pacs_rec) {
     mpps_record record;
 
     record.sop_instance_uid = pacs_rec.mpps_uid;
-    record.status = map_status_from_pacs(pacs_rec.status);
+    if (auto parsed = kcenon::pacs::storage::parse_mpps_status(pacs_rec.status)) {
+        record.status = map_status_from_pacs(*parsed);
+    } else {
+        record.status = pacs_rec.status;
+    }
 
     auto start_tp = parse_datetime_string(pacs_rec.start_datetime);
     if (start_tp) {
@@ -440,8 +455,18 @@ from_pacs_mpps_record(const pacs::storage::mpps_record& pacs_rec) {
     record.scheduled_procedure_step_id = pacs_rec.scheduled_step_id;
     record.requested_procedure_id = pacs_rec.requested_proc_id;
 
-    for (const auto& info : pacs_rec.performed_series) {
-        record.series_instance_uids.push_back(info.series_uid);
+    // Parse series UIDs from JSON array string
+    const std::string& ps = pacs_rec.performed_series;
+    size_t pos = 0;
+    while ((pos = ps.find('"', pos)) != std::string::npos) {
+        size_t end = ps.find('"', pos + 1);
+        if (end == std::string::npos) {
+            break;
+        }
+        if (end > pos + 1) {
+            record.series_instance_uids.push_back(ps.substr(pos + 1, end - pos - 1));
+        }
+        pos = end + 1;
     }
 
     return record;
@@ -451,15 +476,16 @@ from_pacs_mpps_record(const pacs::storage::mpps_record& pacs_rec) {
 // MPPS Query Conversion
 // =============================================================================
 
-pacs::storage::mpps_query
+kcenon::pacs::storage::mpps_query
 to_pacs_mpps_query(const mpps_query_params& params) {
-    pacs::storage::mpps_query query;
+    kcenon::pacs::storage::mpps_query query;
 
     if (params.study_instance_uid) {
         query.study_uid = *params.study_instance_uid;
     }
     if (params.status) {
-        query.status = map_status_to_pacs(*params.status);
+        query.status =
+            kcenon::pacs::storage::to_string(map_status_to_pacs(*params.status));
     }
     if (params.station_ae_title) {
         query.station_ae = *params.station_ae_title;
@@ -497,7 +523,7 @@ to_pacs_mpps_query(const mpps_query_params& params) {
 class pacs_system_mpps_adapter : public mpps_adapter {
 public:
     explicit pacs_system_mpps_adapter(
-        std::shared_ptr<pacs::storage::index_database> db)
+        std::shared_ptr<kcenon::pacs::storage::index_database> db)
         : db_(std::move(db)) {}
 
     std::expected<void, pacs_error>
@@ -567,15 +593,15 @@ public:
         }
 
         auto result = db_->find_mpps(std::string(sop_instance_uid));
-        if (result.is_err()) {
+        if (!result.has_value()) {
             return std::unexpected(pacs_error::not_found);
         }
 
-        return from_pacs_mpps_record(result.value());
+        return from_pacs_mpps_record(*result);
     }
 
 private:
-    std::shared_ptr<pacs::storage::index_database> db_;
+    std::shared_ptr<kcenon::pacs::storage::index_database> db_;
 };
 
 // =============================================================================
@@ -595,7 +621,7 @@ private:
 class pacs_system_storage_adapter : public storage_adapter {
 public:
     explicit pacs_system_storage_adapter(
-        std::shared_ptr<pacs::storage::index_database> db)
+        std::shared_ptr<kcenon::pacs::storage::index_database> db)
         : db_(std::move(db)) {}
 
     std::expected<void, pacs_error>
@@ -607,7 +633,7 @@ public:
             return std::unexpected(pacs_error::connection_failed);
         }
 
-        pacs::storage::instance_record instance;
+        kcenon::pacs::storage::instance_record instance;
         instance.sop_uid = dataset.sop_instance_uid;
         instance.sop_class_uid = dataset.sop_class_uid;
 
@@ -632,13 +658,13 @@ public:
         }
 
         auto result = db_->find_instance(std::string(sop_instance_uid));
-        if (result.is_err()) {
+        if (!result.has_value()) {
             return std::unexpected(pacs_error::not_found);
         }
 
         dicom_dataset dataset;
-        dataset.sop_instance_uid = result.value().sop_uid;
-        dataset.sop_class_uid = result.value().sop_class_uid;
+        dataset.sop_instance_uid = result->sop_uid;
+        dataset.sop_class_uid = result->sop_class_uid;
 
         return dataset;
     }
@@ -649,11 +675,11 @@ public:
         }
 
         auto result = db_->find_instance(std::string(sop_instance_uid));
-        return result.is_ok();
+        return result.has_value();
     }
 
 private:
-    std::shared_ptr<pacs::storage::index_database> db_;
+    std::shared_ptr<kcenon::pacs::storage::index_database> db_;
 };
 
 // =============================================================================
@@ -670,7 +696,7 @@ private:
 class pacs_system_adapter : public pacs_adapter {
 public:
     explicit pacs_system_adapter(
-        std::shared_ptr<pacs::storage::index_database> db)
+        std::shared_ptr<kcenon::pacs::storage::index_database> db)
         : db_(std::move(db))
         , mpps_adapter_(std::make_shared<pacs_system_mpps_adapter>(db_))
         , storage_adapter_(std::make_shared<pacs_system_storage_adapter>(db_))
@@ -705,7 +731,7 @@ public:
     }
 
 private:
-    std::shared_ptr<pacs::storage::index_database> db_;
+    std::shared_ptr<kcenon::pacs::storage::index_database> db_;
     std::shared_ptr<pacs_system_mpps_adapter> mpps_adapter_;
     std::shared_ptr<pacs_system_storage_adapter> storage_adapter_;
     bool connected_;
@@ -723,9 +749,9 @@ std::shared_ptr<pacs_adapter> create_pacs_adapter(const pacs_config& config) {
     // create a pacs_system-backed adapter for full DICOM integration.
     if (!config.database_path.empty()) {
         auto db_result =
-            pacs::storage::index_database::open(config.database_path);
+            kcenon::pacs::storage::index_database::open(config.database_path);
         if (db_result.is_ok()) {
-            auto db = std::shared_ptr<pacs::storage::index_database>(
+            auto db = std::shared_ptr<kcenon::pacs::storage::index_database>(
                 db_result.value().release());
             return std::make_shared<pacs_system_adapter>(std::move(db));
         }
@@ -739,7 +765,7 @@ std::shared_ptr<pacs_adapter> create_pacs_adapter(const pacs_config& config) {
 #ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
 std::shared_ptr<pacs_adapter>
 create_pacs_adapter(const pacs_config& config,
-                    std::shared_ptr<pacs::storage::index_database> db) {
+                    std::shared_ptr<kcenon::pacs::storage::index_database> db) {
     if (db && db->is_open()) {
         return std::make_shared<pacs_system_adapter>(std::move(db));
     }

@@ -1177,5 +1177,35 @@ TEST_F(HL7ValidatorTest, CheckFieldHelper) {
     EXPECT_FALSE(result.valid);
 }
 
+TEST(HL7ParserRegressionTest, ExtractHeaderAndMoveParsing) {
+    hl7_parser parser;
+    const std::string_view raw =
+        "MSH|^~\\&|SEND_APP|SEND_FAC|RECV_APP|RECV_FAC|20260101120000||ADT^A04^ADT_A01|CTL9876|P|2.5.1\r"
+        "PID|1||PAT999^^^FAC^MR||DOE^JANE\r";
+
+    auto header_res = parser.extract_header(raw);
+    ASSERT_TRUE(header_res.is_ok());
+    EXPECT_EQ(header_res.value().sending_application, "SEND_APP");
+    EXPECT_EQ(header_res.value().sending_facility, "SEND_FAC");
+    EXPECT_EQ(header_res.value().receiving_application, "RECV_APP");
+    EXPECT_EQ(header_res.value().receiving_facility, "RECV_FAC");
+    EXPECT_EQ(header_res.value().type_string, "ADT");
+    EXPECT_EQ(header_res.value().trigger_event, "A04");
+    EXPECT_EQ(header_res.value().message_control_id, "CTL9876");
+    EXPECT_EQ(header_res.value().version_id, "2.5.1");
+
+    auto parsed_res = parser.parse(raw);
+    ASSERT_TRUE(parsed_res.is_ok());
+    EXPECT_EQ(parsed_res.value().control_id(), "CTL9876");
+    EXPECT_EQ(parsed_res.value().get_value("PID.5.1"), "DOE");
+    EXPECT_EQ(parsed_res.value().get_value("PID.5.2"), "JANE");
+
+    auto seg_res = hl7_parser::parse_segment(
+        "OBX|1|NM|8302-2^Body height||175|cm", hl7_encoding_characters{});
+    ASSERT_TRUE(seg_res.is_ok());
+    EXPECT_EQ(seg_res.value().segment_id(), "OBX");
+    EXPECT_EQ(seg_res.value().field_value(5), "175");
+}
+
 }  // namespace
 }  // namespace pacs::bridge::hl7

@@ -801,7 +801,7 @@ transaction_guard::transaction_guard(database_connection& conn)
 
 transaction_guard::~transaction_guard() {
     if (conn_ && !committed_) {
-        conn_->rollback();
+        (void)conn_->rollback();
     }
 }
 
@@ -814,7 +814,7 @@ transaction_guard::transaction_guard(transaction_guard&& other) noexcept
 transaction_guard& transaction_guard::operator=(transaction_guard&& other) noexcept {
     if (this != &other) {
         if (conn_ && !committed_) {
-            conn_->rollback();
+            (void)conn_->rollback();
         }
         conn_ = other.conn_;
         committed_ = other.committed_;

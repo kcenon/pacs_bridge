@@ -17,6 +17,7 @@
 
 #include "pacs/bridge/mllp/mllp_network_adapter.h"
 #include "pacs/bridge/monitoring/bridge_metrics.h"
+#include "pacs/bridge/performance/object_pool.h"
 #include "pacs/bridge/tracing/trace_manager.h"
 
 // Include network adapters
@@ -33,9 +34,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
+#include <span>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -87,8 +91,12 @@ struct session_wrapper {
     uint64_t id = 0;
     std::unique_ptr<mllp_session> session;
 
-    // Receive buffer for partial message accumulation
+    // Receive buffer and O(N) MLLP framing cursor state
     std::vector<uint8_t> receive_buffer;
+    size_t consume_pos = 0;
+    size_t frame_start_pos = 0;
+    size_t scan_pos = 0;
+    bool frame_started = false;
     static constexpr size_t INITIAL_BUFFER_SIZE = 4096;
 
     // Per-session MLLP statistics
@@ -111,8 +119,8 @@ struct session_wrapper {
             info.bytes_received = stats.bytes_received;
             info.bytes_sent = stats.bytes_sent;
         }
-        info.messages_received = messages_received.load();
-        info.messages_sent = messages_sent.load();
+        info.messages_received = messages_received.load(std::memory_order_relaxed);
+        info.messages_sent = messages_sent.load(std::memory_order_relaxed);
         return info;
     }
 };
@@ -129,7 +137,8 @@ struct session_wrapper {
  */
 class mllp_server::impl {
 public:
-    explicit impl(const mllp_server_config& config) : config_(config) {}
+    explicit impl(const mllp_server_config& config)
+        : config_(config), buffer_pool_(make_pool_config()) {}
 
     ~impl() { stop_internal(true, std::chrono::seconds{5}); }
 
@@ -171,21 +180,22 @@ public:
         }
 
         running_ = true;
-        stop_requested_ = false;
+        stop_requested_.store(false, std::memory_order_release);
 
         // Update statistics
-        stats_.started_at = std::chrono::system_clock::now();
+        started_at_ = std::chrono::system_clock::now();
 
         return {};
     }
 
     void stop_internal(bool wait_for_connections, std::chrono::seconds timeout) {
+        (void)timeout;
         {
             std::lock_guard lock(state_mutex_);
             if (!running_) {
                 return;
             }
-            stop_requested_ = true;
+            stop_requested_.store(true, std::memory_order_release);
         }
 
         // Stop the server adapter (stops accepting new connections)
@@ -200,9 +210,9 @@ public:
         // Wait for all session threads/futures to complete
         {
             std::unique_lock lock(threads_mutex_);
-            for (auto& t : session_threads_) {
-                if (t.joinable()) {
-                    t.join();
+            for (auto& entry : session_threads_) {
+                if (entry.thread.joinable()) {
+                    entry.thread.join();
                 }
             }
             session_threads_.clear();
@@ -287,13 +297,26 @@ public:
     }
 
     [[nodiscard]] mllp_server_statistics statistics() const {
-        std::lock_guard lock(stats_mutex_);
-        mllp_server_statistics result = stats_;
-
-        // Count active connections
-        std::shared_lock sessions_lock(sessions_mutex_);
-        result.active_connections = sessions_.size();
-
+        mllp_server_statistics result;
+        {
+            std::shared_lock lock(state_mutex_);
+            result.started_at = started_at_;
+        }
+        result.total_connections =
+            total_connections_.load(std::memory_order_relaxed);
+        result.active_connections =
+            active_connections_.load(std::memory_order_relaxed);
+        result.messages_received =
+            messages_received_.load(std::memory_order_relaxed);
+        result.messages_sent =
+            messages_sent_.load(std::memory_order_relaxed);
+        result.bytes_received =
+            bytes_received_.load(std::memory_order_relaxed);
+        result.bytes_sent = bytes_sent_.load(std::memory_order_relaxed);
+        result.connection_errors =
+            connection_errors_.load(std::memory_order_relaxed);
+        result.protocol_errors =
+            protocol_errors_.load(std::memory_order_relaxed);
         return result;
     }
 
@@ -318,38 +341,43 @@ public:
     // =========================================================================
 
     void close_session(uint64_t session_id, bool graceful) {
-        std::unique_lock lock(sessions_mutex_);
-        auto it = sessions_.find(session_id);
-        if (it != sessions_.end()) {
-            auto wrapper = std::move(it->second);
+        std::shared_ptr<session_wrapper> wrapper;
+        {
+            std::unique_lock lock(sessions_mutex_);
+            auto it = sessions_.find(session_id);
+            if (it == sessions_.end()) {
+                return;
+            }
+            wrapper = std::move(it->second);
             sessions_.erase(it);
+            active_connections_.store(sessions_.size(), std::memory_order_relaxed);
 
             // Update metrics: decrement active connection count
             monitoring::bridge_metrics_collector::instance()
                 .set_mllp_active_connections(sessions_.size());
+        }
 
-            lock.unlock();
+        // Notify disconnection
+        notify_connection(wrapper->to_session_info(), false);
 
-            // Notify disconnection
-            notify_connection(wrapper->to_session_info(), false);
-
-            // Close session
-            if (wrapper->session && !graceful) {
-                wrapper->session->close();
-            }
+        // Close session
+        if (wrapper->session && !graceful) {
+            wrapper->session->close();
         }
     }
 
     void close_all_sessions_internal(bool graceful) {
-        std::unique_lock lock(sessions_mutex_);
-        auto sessions_copy = std::move(sessions_);
-        sessions_.clear();
+        std::unordered_map<uint64_t, std::shared_ptr<session_wrapper>> sessions_copy;
+        {
+            std::unique_lock lock(sessions_mutex_);
+            sessions_copy = std::move(sessions_);
+            sessions_.clear();
+            active_connections_.store(0, std::memory_order_relaxed);
 
-        // Update metrics: all connections closed
-        monitoring::bridge_metrics_collector::instance()
-            .set_mllp_active_connections(0);
-
-        lock.unlock();
+            // Update metrics: all connections closed
+            monitoring::bridge_metrics_collector::instance()
+                .set_mllp_active_connections(0);
+        }
 
         for (auto& [id, wrapper] : sessions_copy) {
             notify_connection(wrapper->to_session_info(), false);
@@ -360,6 +388,48 @@ public:
     }
 
 private:
+    struct worker_thread_entry {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> finished;
+    };
+
+    static performance::memory_config make_pool_config() {
+        performance::memory_config cfg;
+        cfg.enable_buffer_pool = true;
+        cfg.default_buffer_size = 8192;
+        cfg.message_buffer_pool_size = 64;
+        cfg.enable_small_object_pool = false;
+        cfg.enable_tracking = false;
+        return cfg;
+    }
+
+    void reap_finished_workers_locked() {
+        auto it = session_threads_.begin();
+        while (it != session_threads_.end()) {
+            if (it->finished && it->finished->load(std::memory_order_acquire)) {
+                if (it->thread.joinable()) {
+                    it->thread.join();
+                }
+                it = session_threads_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+#ifndef PACS_BRIDGE_STANDALONE_BUILD
+        auto fit = session_futures_.begin();
+        while (fit != session_futures_.end()) {
+            if (!fit->valid() ||
+                fit->wait_for(std::chrono::seconds{0}) ==
+                    std::future_status::ready) {
+                fit = session_futures_.erase(fit);
+            } else {
+                ++fit;
+            }
+        }
+#endif
+    }
+
     // =========================================================================
     // Server Adapter Creation
     // =========================================================================
@@ -404,8 +474,8 @@ private:
             return;
         }
 
-        // Create session wrapper
-        auto wrapper = std::make_unique<session_wrapper>(std::move(session));
+        // Create shared session wrapper
+        auto wrapper = std::make_shared<session_wrapper>(std::move(session));
         uint64_t session_id = wrapper->id;
         auto session_info = wrapper->to_session_info();
 
@@ -414,11 +484,12 @@ private:
         {
             std::unique_lock lock(sessions_mutex_);
             if (sessions_.size() >= config_.max_connections) {
-                increment_stat(&stats_.connection_errors);
+                connection_errors_.fetch_add(1, std::memory_order_relaxed);
                 wrapper->session->close();
                 return;
             }
-            sessions_[session_id] = std::move(wrapper);
+            sessions_[session_id] = wrapper;
+            active_connections_.store(sessions_.size(), std::memory_order_relaxed);
 
             // Update metrics
             auto& metrics = monitoring::bridge_metrics_collector::instance();
@@ -427,32 +498,42 @@ private:
         }
 
         // Update statistics and notify connection handler
-        increment_stat(&stats_.total_connections);
+        total_connections_.fetch_add(1, std::memory_order_relaxed);
         notify_connection(session_info, true);
 
-        // Start session handler
+        // Start session handler and reap any finished workers
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
         if (config_.executor) {
-            auto job = std::make_unique<mllp_session_job>([this, session_id] {
-                handle_session(session_id);
-            });
+            auto job = std::make_unique<mllp_session_job>(
+                [this, wrapper = std::move(wrapper)]() mutable {
+                    handle_session(std::move(wrapper), nullptr);
+                });
             auto result = config_.executor->execute(std::move(job));
             if (result.is_ok()) {
                 std::lock_guard lock(threads_mutex_);
+                reap_finished_workers_locked();
                 session_futures_.push_back(std::move(result.value()));
             }
         } else {
+            auto done = std::make_shared<std::atomic<bool>>(false);
             std::lock_guard lock(threads_mutex_);
-            session_threads_.emplace_back([this, session_id] {
-                handle_session(session_id);
-            });
+            reap_finished_workers_locked();
+            session_threads_.push_back(worker_thread_entry{
+                std::thread([this, wrapper = std::move(wrapper), done]() mutable {
+                    handle_session(std::move(wrapper), done);
+                }),
+                done});
         }
 #else
         {
+            auto done = std::make_shared<std::atomic<bool>>(false);
             std::lock_guard lock(threads_mutex_);
-            session_threads_.emplace_back([this, session_id] {
-                handle_session(session_id);
-            });
+            reap_finished_workers_locked();
+            session_threads_.push_back(worker_thread_entry{
+                std::thread([this, wrapper = std::move(wrapper), done]() mutable {
+                    handle_session(std::move(wrapper), done);
+                }),
+                done});
         }
 #endif
     }
@@ -461,141 +542,205 @@ private:
     // Session Handling
     // =========================================================================
 
-    void handle_session(uint64_t session_id) {
+    void handle_session(std::shared_ptr<session_wrapper> wrapper,
+                        std::shared_ptr<std::atomic<bool>> done) {
+        struct finish_guard {
+            std::shared_ptr<std::atomic<bool>> flag;
+            ~finish_guard() {
+                if (flag) {
+                    flag->store(true, std::memory_order_release);
+                }
+            }
+        } guard{done};
+
         constexpr size_t READ_BUFFER_SIZE = 8192;
         auto timeout = std::chrono::duration_cast<std::chrono::milliseconds>(
             config_.idle_timeout);
 
-        while (!stop_requested_) {
-            // Get session wrapper
-            session_wrapper* wrapper_ptr = nullptr;
-            {
-                std::shared_lock lock(sessions_mutex_);
-                auto it = sessions_.find(session_id);
-                if (it == sessions_.end()) {
-                    break;
-                }
-                wrapper_ptr = it->second.get();
-            }
+        std::optional<performance::scoped_buffer> pooled_read_buf;
+        std::vector<uint8_t> fallback_read_buf;
+        if (auto buf_res = buffer_pool_.acquire(READ_BUFFER_SIZE); buf_res) {
+            pooled_read_buf.emplace(buffer_pool_, std::move(*buf_res));
+        } else {
+            fallback_read_buf.resize(READ_BUFFER_SIZE);
+        }
+        std::span<uint8_t> read_span =
+            pooled_read_buf
+                ? std::span<uint8_t>(pooled_read_buf->data(),
+                                     pooled_read_buf->capacity())
+                : std::span<uint8_t>(fallback_read_buf);
 
-            if (!wrapper_ptr || !wrapper_ptr->session ||
-                !wrapper_ptr->session->is_open()) {
+        std::vector<uint8_t> send_scratch;
+        send_scratch.reserve(READ_BUFFER_SIZE);
+
+        while (!stop_requested_.load(std::memory_order_acquire)) {
+            if (!wrapper || !wrapper->session ||
+                !wrapper->session->is_open()) {
                 break;
             }
 
-            // Read data from session
-            auto read_result =
-                wrapper_ptr->session->receive(READ_BUFFER_SIZE, timeout);
+            // Read directly into pooled/reusable buffer without per-recv allocations
+            auto read_result = wrapper->session->receive_into(read_span, timeout);
 
             if (!read_result) {
                 auto error = read_result.error();
-                if (error == network_error::timeout) {
-                    // Idle timeout reached - close session
-                    // This matches the original behavior where SO_RCVTIMEO
-                    // expiration would close the connection
-                    break;
-                }
-                if (error == network_error::connection_closed) {
-                    // Clean disconnect
+                if (error == network_error::timeout ||
+                    error == network_error::connection_closed) {
                     break;
                 }
                 // Other error
-                increment_stat(&stats_.connection_errors);
+                connection_errors_.fetch_add(1, std::memory_order_relaxed);
                 break;
             }
 
-            const auto& data = read_result.value();
-            if (data.empty()) {
+            const size_t bytes = *read_result;
+            if (bytes == 0) {
                 continue;
             }
 
             // Update statistics
-            add_stat(&stats_.bytes_received, data.size());
+            bytes_received_.fetch_add(bytes, std::memory_order_relaxed);
 
-            // Append to receive buffer
-            wrapper_ptr->receive_buffer.insert(wrapper_ptr->receive_buffer.end(),
-                                               data.begin(), data.end());
+            // Append to session receive buffer
+            wrapper->receive_buffer.insert(
+                wrapper->receive_buffer.end(),
+                read_span.data(),
+                read_span.data() + bytes);
 
-            // Check buffer size limit
-            if (wrapper_ptr->receive_buffer.size() > config_.max_message_size) {
-                increment_stat(&stats_.protocol_errors);
+            // Check unconsumed buffer size limit
+            if (wrapper->receive_buffer.size() - wrapper->consume_pos >
+                config_.max_message_size) {
+                protocol_errors_.fetch_add(1, std::memory_order_relaxed);
                 notify_error(mllp_error::message_too_large,
-                             wrapper_ptr->to_session_info(),
+                             wrapper->to_session_info(),
                              "Message exceeds maximum size");
                 break;
             }
 
-            // Process complete MLLP messages
-            process_messages(wrapper_ptr);
+            // Process complete MLLP messages using O(N) cursor framing
+            process_messages(wrapper.get(), send_scratch);
         }
 
-        // Close session
-        close_session(session_id, true);
+        // Remove from active sessions map if still present
+        if (wrapper) {
+            close_session(wrapper->id, true);
+        }
     }
 
-    void process_messages(session_wrapper* wrapper) {
+    void process_messages(session_wrapper* wrapper,
+                          std::vector<uint8_t>& send_scratch) {
         auto& buffer = wrapper->receive_buffer;
 
         while (true) {
-            // Find start of message (VT byte)
-            auto start_it =
-                std::find(buffer.begin(), buffer.end(),
-                          static_cast<uint8_t>(MLLP_START_BYTE));
-            if (start_it == buffer.end()) {
-                // No start marker found, clear any garbage data
-                buffer.clear();
+            if (!wrapper->frame_started) {
+                size_t search_start =
+                    std::max(wrapper->consume_pos, wrapper->scan_pos);
+                if (search_start >= buffer.size()) {
+                    buffer.clear();
+                    wrapper->consume_pos = 0;
+                    wrapper->frame_start_pos = 0;
+                    wrapper->scan_pos = 0;
+                    break;
+                }
+
+                const void* found = std::memchr(
+                    buffer.data() + search_start,
+                    static_cast<uint8_t>(MLLP_START_BYTE),
+                    buffer.size() - search_start);
+                if (!found) {
+                    // No start marker found, discard outside-frame data
+                    buffer.clear();
+                    wrapper->consume_pos = 0;
+                    wrapper->frame_start_pos = 0;
+                    wrapper->scan_pos = 0;
+                    wrapper->frame_started = false;
+                    break;
+                }
+
+                auto start_idx = static_cast<size_t>(
+                    static_cast<const uint8_t*>(found) - buffer.data());
+                wrapper->frame_started = true;
+                wrapper->frame_start_pos = start_idx + 1;
+                wrapper->scan_pos = wrapper->frame_start_pos;
+            }
+
+            if (buffer.size() < wrapper->frame_start_pos + 2) {
+                // Need at least FS + CR
                 break;
             }
 
-            // Remove any data before start marker
-            if (start_it != buffer.begin()) {
-                buffer.erase(buffer.begin(), start_it);
-            }
+            size_t search_from =
+                (wrapper->scan_pos > wrapper->frame_start_pos)
+                    ? (wrapper->scan_pos - 1)
+                    : wrapper->frame_start_pos;
+            bool found_complete = false;
+            size_t end_idx = 0;
 
-            // Find end of message (FS + CR)
-            auto end_it = buffer.end();
-            for (auto it = buffer.begin() + 1; it < buffer.end() - 1; ++it) {
-                if (*it == static_cast<uint8_t>(MLLP_END_BYTE) &&
-                    *(it + 1) == static_cast<uint8_t>(MLLP_CARRIAGE_RETURN)) {
-                    end_it = it;
+            while (search_from + 1 < buffer.size()) {
+                const void* found = std::memchr(
+                    buffer.data() + search_from,
+                    static_cast<uint8_t>(MLLP_END_BYTE),
+                    buffer.size() - 1 - search_from);
+                if (!found) {
+                    wrapper->scan_pos = buffer.size();
                     break;
                 }
+
+                auto candidate_idx = static_cast<size_t>(
+                    static_cast<const uint8_t*>(found) - buffer.data());
+                if (buffer[candidate_idx + 1] ==
+                    static_cast<uint8_t>(MLLP_CARRIAGE_RETURN)) {
+                    end_idx = candidate_idx;
+                    found_complete = true;
+                    break;
+                }
+
+                search_from = candidate_idx + 1;
             }
 
-            if (end_it == buffer.end()) {
-                // No complete message yet
+            if (!found_complete) {
+                wrapper->scan_pos = buffer.size();
                 break;
             }
 
             // Start tracing span for message receive
             auto span = tracing::trace_manager::instance().start_span(
                 "mllp_receive", tracing::span_kind::server);
-            span.set_attribute("mllp.port", static_cast<int64_t>(config_.port))
-                .set_attribute("mllp.remote_address",
-                               wrapper->session->remote_address())
-                .set_attribute("mllp.remote_port",
-                               static_cast<int64_t>(wrapper->session->remote_port()))
-                .set_attribute("mllp.session_id",
-                               static_cast<int64_t>(wrapper->id));
+            if (span.is_active()) {
+                span.set_attribute("mllp.port", static_cast<int64_t>(config_.port))
+                    .set_attribute("mllp.remote_address",
+                                   wrapper->session->remote_address())
+                    .set_attribute(
+                        "mllp.remote_port",
+                        static_cast<int64_t>(wrapper->session->remote_port()))
+                    .set_attribute("mllp.session_id",
+                                   static_cast<int64_t>(wrapper->id));
+            }
 
             // Extract message content (between VT and FS)
             mllp_message msg;
-            msg.content.assign(buffer.begin() + 1, end_it);
+            msg.content.assign(
+                buffer.begin() + static_cast<ptrdiff_t>(wrapper->frame_start_pos),
+                buffer.begin() + static_cast<ptrdiff_t>(end_idx));
             msg.session = wrapper->to_session_info();
             msg.received_at = std::chrono::system_clock::now();
 
-            // Add message size to span
-            span.set_attribute("mllp.message_size",
-                               static_cast<int64_t>(msg.content.size()));
+            if (span.is_active()) {
+                span.set_attribute("mllp.message_size",
+                                   static_cast<int64_t>(msg.content.size()));
+            }
 
-            // Remove processed message from buffer (including CR)
-            buffer.erase(buffer.begin(), end_it + 2);
+            // Advance cursors past consumed message (including CR)
+            wrapper->consume_pos = end_idx + 2;
+            wrapper->frame_started = false;
+            wrapper->frame_start_pos = wrapper->consume_pos;
+            wrapper->scan_pos = wrapper->consume_pos;
 
             // Update statistics
-            wrapper->messages_received++;
-            increment_stat(&stats_.messages_received);
+            wrapper->messages_received.fetch_add(1, std::memory_order_relaxed);
+            messages_received_.fetch_add(1, std::memory_order_relaxed);
 
-            // Call message handler
+            // Call message handler outside sessions_mutex_
             std::optional<mllp_message> response;
             {
                 std::shared_lock lock(handlers_mutex_);
@@ -606,43 +751,61 @@ private:
 
             // Send response if provided
             if (response) {
-                send_response(wrapper, *response);
-                span.set_attribute("mllp.response_sent", true);
-            } else {
+                send_response(wrapper, *response, send_scratch);
+                if (span.is_active()) {
+                    span.set_attribute("mllp.response_sent", true);
+                }
+            } else if (span.is_active()) {
                 span.set_attribute("mllp.response_sent", false);
             }
+        }
 
-            // Span ends automatically via RAII
+        // Compact unconsumed tail once per batch
+        if (wrapper->consume_pos >= buffer.size()) {
+            buffer.clear();
+            wrapper->consume_pos = 0;
+            wrapper->frame_start_pos = 0;
+            wrapper->scan_pos = 0;
+            wrapper->frame_started = false;
+        } else if (wrapper->consume_pos > 0) {
+            size_t remaining = buffer.size() - wrapper->consume_pos;
+            std::memmove(buffer.data(), buffer.data() + wrapper->consume_pos,
+                         remaining);
+            buffer.resize(remaining);
+            if (wrapper->frame_started) {
+                wrapper->frame_start_pos -= wrapper->consume_pos;
+            } else {
+                wrapper->frame_start_pos = 0;
+            }
+            wrapper->scan_pos -= wrapper->consume_pos;
+            wrapper->consume_pos = 0;
         }
     }
 
-    void send_response(session_wrapper* wrapper, const mllp_message& response) {
+    void send_response(session_wrapper* wrapper, const mllp_message& response,
+                       std::vector<uint8_t>& send_scratch) {
         if (!wrapper->session || !wrapper->session->is_open()) {
             return;
         }
 
-        auto framed = response.frame();
-        auto send_result = wrapper->session->send(framed);
+        send_scratch.resize(response.content.size() + 3);
+        send_scratch[0] = static_cast<uint8_t>(MLLP_START_BYTE);
+        if (!response.content.empty()) {
+            std::memcpy(send_scratch.data() + 1, response.content.data(),
+                        response.content.size());
+        }
+        send_scratch[response.content.size() + 1] =
+            static_cast<uint8_t>(MLLP_END_BYTE);
+        send_scratch[response.content.size() + 2] =
+            static_cast<uint8_t>(MLLP_CARRIAGE_RETURN);
+
+        auto send_result = wrapper->session->send(send_scratch);
 
         if (send_result) {
-            wrapper->messages_sent++;
-            increment_stat(&stats_.messages_sent);
-            add_stat(&stats_.bytes_sent, send_result.value());
+            wrapper->messages_sent.fetch_add(1, std::memory_order_relaxed);
+            messages_sent_.fetch_add(1, std::memory_order_relaxed);
+            bytes_sent_.fetch_add(send_result.value(), std::memory_order_relaxed);
         }
-    }
-
-    // =========================================================================
-    // Statistics Helpers
-    // =========================================================================
-
-    void increment_stat(size_t* stat) {
-        std::lock_guard lock(stats_mutex_);
-        (*stat)++;
-    }
-
-    void add_stat(size_t* stat, size_t value) {
-        std::lock_guard lock(stats_mutex_);
-        (*stat) += value;
     }
 
     // =========================================================================
@@ -670,6 +833,7 @@ private:
     // =========================================================================
 
     mllp_server_config config_;
+    performance::message_buffer_pool buffer_pool_;
 
     // Network adapter (BSD or TLS)
     std::shared_ptr<mllp_server_adapter> server_adapter_;
@@ -678,19 +842,20 @@ private:
     mutable std::shared_mutex state_mutex_;
     bool running_ = false;
     std::atomic<bool> stop_requested_{false};
+    std::chrono::system_clock::time_point started_at_{};
 
     // Threads
     std::mutex threads_mutex_;
-    std::vector<std::thread> session_threads_;
+    std::vector<worker_thread_entry> session_threads_;
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
     // Futures for executor-based session tasks
     std::vector<std::future<void>> session_futures_;
 #endif
 
-    // Sessions
+    // Sessions (shared_ptr eliminates UAF when close_session runs concurrently)
     mutable std::shared_mutex sessions_mutex_;
-    std::unordered_map<uint64_t, std::unique_ptr<session_wrapper>> sessions_;
+    std::unordered_map<uint64_t, std::shared_ptr<session_wrapper>> sessions_;
 
     // Handlers
     mutable std::shared_mutex handlers_mutex_;
@@ -698,9 +863,15 @@ private:
     connection_handler connection_handler_;
     error_handler error_handler_;
 
-    // Statistics
-    mutable std::mutex stats_mutex_;
-    mllp_server_statistics stats_;
+    // Atomic statistics
+    std::atomic<size_t> total_connections_{0};
+    std::atomic<size_t> active_connections_{0};
+    std::atomic<size_t> messages_received_{0};
+    std::atomic<size_t> messages_sent_{0};
+    std::atomic<size_t> bytes_received_{0};
+    std::atomic<size_t> bytes_sent_{0};
+    std::atomic<size_t> connection_errors_{0};
+    std::atomic<size_t> protocol_errors_{0};
 };
 
 // =============================================================================

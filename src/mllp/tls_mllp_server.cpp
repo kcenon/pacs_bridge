@@ -108,10 +108,12 @@ tls_mllp_session::tls_mllp_session(socket_t sock, uint64_t session_id,
       session_id_(session_id),
       remote_addr_(std::move(remote_addr)),
       remote_port_(remote_port),
-      ssl_(ssl) {
-    stats_.connected_at = std::chrono::system_clock::now();
-    stats_.last_activity = stats_.connected_at;
-}
+      ssl_(ssl),
+      connected_at_(std::chrono::system_clock::now()),
+      last_activity_ns_(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              connected_at_.time_since_epoch())
+              .count()) {}
 
 tls_mllp_session::~tls_mllp_session() {
     close();
@@ -193,7 +195,19 @@ tls_mllp_session::perform_handshake(std::chrono::milliseconds timeout) {
 
 std::expected<std::vector<uint8_t>, network_error>
 tls_mllp_session::receive(size_t max_bytes, std::chrono::milliseconds timeout) {
-    if (!is_open_) {
+    std::vector<uint8_t> buffer(max_bytes);
+    auto result = receive_into(buffer, timeout);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    buffer.resize(*result);
+    return buffer;
+}
+
+std::expected<size_t, network_error>
+tls_mllp_session::receive_into(std::span<uint8_t> buffer,
+                               std::chrono::milliseconds timeout) {
+    if (!is_open_.load(std::memory_order_acquire)) {
         return std::unexpected(network_error::connection_closed);
     }
 
@@ -203,29 +217,33 @@ tls_mllp_session::receive(size_t max_bytes, std::chrono::milliseconds timeout) {
         }
     }
 
-    std::vector<uint8_t> buffer(max_bytes);
+    if (buffer.empty()) {
+        return size_t{0};
+    }
+
     auto deadline = std::chrono::steady_clock::now() + timeout;
 
     while (true) {
         int bytes_received = SSL_read(ssl_, buffer.data(),
-                                      static_cast<int>(max_bytes));
+                                      static_cast<int>(buffer.size()));
 
         if (bytes_received > 0) {
-            // Success
-            std::lock_guard lock(stats_mutex_);
-            stats_.bytes_received += static_cast<size_t>(bytes_received);
-            stats_.messages_received++;
-            stats_.last_activity = std::chrono::system_clock::now();
+            const auto count = static_cast<size_t>(bytes_received);
+            bytes_received_.fetch_add(count, std::memory_order_relaxed);
+            messages_received_.fetch_add(1, std::memory_order_relaxed);
+            auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+            last_activity_ns_.store(now_ns, std::memory_order_relaxed);
 
-            buffer.resize(static_cast<size_t>(bytes_received));
-            return buffer;
+            return count;
         }
 
         int ssl_error = SSL_get_error(ssl_, bytes_received);
 
         if (ssl_error == SSL_ERROR_ZERO_RETURN) {
             // Clean TLS shutdown by peer
-            is_open_ = false;
+            is_open_.store(false, std::memory_order_release);
             return std::unexpected(network_error::connection_closed);
         }
 
@@ -254,14 +272,14 @@ tls_mllp_session::receive(size_t max_bytes, std::chrono::milliseconds timeout) {
         }
 
         // SSL error occurred
-        is_open_ = false;
+        is_open_.store(false, std::memory_order_release);
         return std::unexpected(network_error::socket_error);
     }
 }
 
 std::expected<size_t, network_error>
 tls_mllp_session::send(std::span<const uint8_t> data) {
-    if (!is_open_) {
+    if (!is_open_.load(std::memory_order_acquire)) {
         return std::unexpected(network_error::connection_closed);
     }
 
@@ -278,15 +296,17 @@ tls_mllp_session::send(std::span<const uint8_t> data) {
         int bytes_sent = SSL_write(ssl_, ptr, static_cast<int>(remaining));
 
         if (bytes_sent > 0) {
-            total_sent += static_cast<size_t>(bytes_sent);
+            const auto count = static_cast<size_t>(bytes_sent);
+            total_sent += count;
             ptr += bytes_sent;
-            remaining -= static_cast<size_t>(bytes_sent);
+            remaining -= count;
 
-            // Update statistics
-            std::lock_guard lock(stats_mutex_);
-            stats_.bytes_sent += static_cast<size_t>(bytes_sent);
-            stats_.messages_sent++;
-            stats_.last_activity = std::chrono::system_clock::now();
+            bytes_sent_.fetch_add(count, std::memory_order_relaxed);
+            messages_sent_.fetch_add(1, std::memory_order_relaxed);
+            auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+            last_activity_ns_.store(now_ns, std::memory_order_relaxed);
 
             continue;
         }
@@ -295,7 +315,7 @@ tls_mllp_session::send(std::span<const uint8_t> data) {
 
         if (ssl_error == SSL_ERROR_ZERO_RETURN) {
             // Connection closed
-            is_open_ = false;
+            is_open_.store(false, std::memory_order_release);
             return std::unexpected(network_error::connection_closed);
         }
 
@@ -317,7 +337,7 @@ tls_mllp_session::send(std::span<const uint8_t> data) {
         }
 
         // SSL error occurred
-        is_open_ = false;
+        is_open_.store(false, std::memory_order_release);
         return std::unexpected(network_error::socket_error);
     }
 
@@ -325,7 +345,7 @@ tls_mllp_session::send(std::span<const uint8_t> data) {
 }
 
 void tls_mllp_session::close() {
-    if (is_open_.exchange(false)) {
+    if (is_open_.exchange(false, std::memory_order_acq_rel)) {
         // Only shutdown the underlying socket here to wake any concurrent
         // poll()/SSL_read() safely. SSL_free() and close_socket() run in
         // ~tls_mllp_session() after the session thread has exited, avoiding
@@ -340,11 +360,22 @@ void tls_mllp_session::close() {
     }
 }
 
-bool tls_mllp_session::is_open() const noexcept { return is_open_; }
+bool tls_mllp_session::is_open() const noexcept {
+    return is_open_.load(std::memory_order_acquire);
+}
 
 session_stats tls_mllp_session::get_stats() const noexcept {
-    std::lock_guard lock(stats_mutex_);
-    return stats_;
+    session_stats s;
+    s.bytes_received = bytes_received_.load(std::memory_order_relaxed);
+    s.bytes_sent = bytes_sent_.load(std::memory_order_relaxed);
+    s.messages_received = messages_received_.load(std::memory_order_relaxed);
+    s.messages_sent = messages_sent_.load(std::memory_order_relaxed);
+    s.connected_at = connected_at_;
+    s.last_activity = std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_relaxed))));
+    return s;
 }
 
 std::string tls_mllp_session::remote_address() const noexcept {

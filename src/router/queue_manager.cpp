@@ -85,24 +85,36 @@ private:
 namespace {
 
 /**
- * @brief Generate a unique message ID
+ * @brief Format a value as lowercase hexadecimal without allocations
+ */
+inline void write_hex(char* dst, size_t width, uint64_t val) noexcept {
+    static constexpr char hex_digits[] = "0123456789abcdef";
+    for (size_t i = width; i > 0; --i) {
+        dst[i - 1] = hex_digits[static_cast<size_t>(val & 0xFULL)];
+        val >>= 4;
+    }
+}
+
+/**
+ * @brief Generate a unique message ID (thread-safe, allocation-minimal)
  */
 std::string generate_message_id() {
     static std::atomic<uint64_t> counter{0};
-    static std::random_device rd;
-    static std::mt19937_64 gen(rd());
-    static std::uniform_int_distribution<uint64_t> dis;
+    static thread_local std::mt19937_64 gen{std::random_device{}()};
 
-    auto now = std::chrono::system_clock::now();
-    auto epoch = now.time_since_epoch();
-    auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(epoch).count();
+    const uint64_t millis = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    const uint64_t seq =
+        counter.fetch_add(1, std::memory_order_relaxed) & 0xFFFFULL;
+    const uint64_t rnd = gen() & 0xFFFFFFFFULL;
 
-    std::ostringstream oss;
-    oss << std::hex << std::setfill('0')
-        << std::setw(12) << millis
-        << std::setw(4) << (counter++ & 0xFFFF)
-        << std::setw(8) << (dis(gen) & 0xFFFFFFFF);
-    return oss.str();
+    char buf[24];
+    write_hex(buf, 12, millis);
+    write_hex(buf + 12, 4, seq);
+    write_hex(buf + 16, 8, rnd);
+    return std::string(buf, sizeof(buf));
 }
 
 /**
@@ -204,9 +216,16 @@ public:
     dead_letter_callback dead_letter_callback_;
     delivery_callback delivery_callback_;
 
-    // Statistics
-    mutable std::mutex stats_mutex_;
-    queue_statistics stats_;
+    // Atomic queue depth and cumulative statistics (avoid stats_mutex contention)
+    std::atomic<size_t> queue_depth_{0};
+    std::atomic<size_t> total_enqueued_{0};
+    std::atomic<size_t> total_delivered_{0};
+    std::atomic<size_t> total_dead_lettered_{0};
+    std::atomic<size_t> total_retries_{0};
+    std::atomic<size_t> expired_count_{0};
+    std::atomic<size_t> delivery_samples_{0};
+    std::atomic<uint64_t> total_delivery_ms_{0};
+    bool supports_returning_{false};
 
     // Cleanup state
     std::atomic<bool> cleanup_running_{false};
@@ -216,6 +235,18 @@ public:
     explicit impl(const queue_config& config) : config_(config) {}
 
     ~impl() { stop(); }
+
+    void increment_queue_depth() noexcept {
+        queue_depth_.fetch_add(1, std::memory_order_release);
+    }
+
+    void decrement_queue_depth() noexcept {
+        size_t cur = queue_depth_.load(std::memory_order_acquire);
+        while (cur > 0 && !queue_depth_.compare_exchange_weak(
+                              cur, cur - 1, std::memory_order_release,
+                              std::memory_order_relaxed)) {
+        }
+    }
 
     void stop() {
         // Stop cleanup thread
@@ -237,6 +268,8 @@ public:
 
         // Release database adapter (closes all pooled connections)
         db_adapter_.reset();
+        supports_returning_ = false;
+        queue_depth_.store(0, std::memory_order_release);
 
         running_ = false;
     }
@@ -268,10 +301,11 @@ public:
             return db_result;
         }
 
-        running_ = true;
-
-        // Recover in-progress messages
+        // Recover in-progress messages before syncing atomic queue depth
         recover_internal();
+        queue_depth_.store(queue_depth_internal(""), std::memory_order_release);
+
+        running_ = true;
 
         // Start cleanup thread
         cleanup_running_ = true;
@@ -318,7 +352,33 @@ public:
             return create_result;
         }
 
+        supports_returning_ = probe_returning_support();
+
         return {};
+    }
+
+    bool probe_returning_support() {
+        if (!db_adapter_) return false;
+        auto conn_result = integration::connection_scope::acquire(*db_adapter_);
+        if (!conn_result) return false;
+        auto guard =
+            integration::transaction_guard::begin(conn_result->connection());
+        if (!guard) return false;
+
+        auto ins = conn_result->connection().execute(
+            "INSERT INTO message_queue "
+            "(id, destination, payload, priority, state, created_at, scheduled_at) "
+            "VALUES ('__ret_probe__', '__probe__', 'x', 0, 99, "
+            "'1970-01-01 00:00:00.000', '1970-01-01 00:00:00.000')");
+        if (!ins) return false;
+
+        auto del_stmt = conn_result->connection().prepare(
+            "DELETE FROM message_queue WHERE id = ? RETURNING id, destination");
+        if (!del_stmt) return false;
+        if (!(*del_stmt)->bind_string(1, "__ret_probe__")) return false;
+        auto res = (*del_stmt)->execute();
+        if (!res || !(*res)->next()) return false;
+        return (*res)->current_row().get_string(0) == "__ret_probe__";
     }
 
     std::expected<void, queue_error> create_tables() {
@@ -356,12 +416,10 @@ public:
             )
         )";
 
-        // Indexes for efficient querying
+        // Composite indexes for index-only O(log N) dequeue and destination queries
         const char* indexes[] = {
-            "CREATE INDEX IF NOT EXISTS idx_queue_state ON message_queue(state)",
-            "CREATE INDEX IF NOT EXISTS idx_queue_destination ON message_queue(destination)",
-            "CREATE INDEX IF NOT EXISTS idx_queue_scheduled ON message_queue(scheduled_at)",
-            "CREATE INDEX IF NOT EXISTS idx_queue_priority ON message_queue(priority)",
+            "CREATE INDEX IF NOT EXISTS idx_queue_dequeue ON message_queue(state, priority, scheduled_at, destination)",
+            "CREATE INDEX IF NOT EXISTS idx_queue_dest_dequeue ON message_queue(destination, state, priority, scheduled_at)",
             "CREATE INDEX IF NOT EXISTS idx_dlq_destination ON dead_letter_queue(destination)"};
 
         // Create main queue table
@@ -412,8 +470,8 @@ public:
         auto destinations = destinations_internal();
         auto& metrics = monitoring::bridge_metrics_collector::instance();
 
-        // Update total queue depth
-        size_t total_depth = queue_depth_internal("");
+        // Use atomic queue depth counter instead of full-table SELECT COUNT(*)
+        size_t total_depth = queue_depth_.load(std::memory_order_acquire);
         metrics.set_queue_depth("total", total_depth);
 
         // Update depth per destination
@@ -485,10 +543,7 @@ public:
         }
 
         // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.expired_count += count;
-        }
+        expired_count_.fetch_add(count, std::memory_order_relaxed);
 
         return count;
     }
@@ -517,7 +572,12 @@ public:
         auto result = stmt.execute();
         if (!result) return 0;
 
-        return result.value()->affected_rows();
+        size_t recovered = result.value()->affected_rows();
+        if (running_.load(std::memory_order_acquire) && recovered > 0) {
+            queue_depth_.fetch_add(recovered, std::memory_order_release);
+            worker_cv_.notify_all();
+        }
+        return recovered;
     }
 
     std::expected<std::string, queue_error> enqueue_internal(std::string_view destination,
@@ -529,13 +589,19 @@ public:
             return std::unexpected(queue_error::invalid_message);
         }
 
-        // Check queue size
-        if (queue_depth_internal("") >= config_.max_queue_size) {
-            return std::unexpected(queue_error::queue_full);
-        }
-
         if (!db_adapter_) {
             return std::unexpected(queue_error::not_running);
+        }
+
+        // Atomically reserve queue capacity using atomic queue depth counter
+        size_t cur_depth = queue_depth_.load(std::memory_order_acquire);
+        while (cur_depth < config_.max_queue_size &&
+               !queue_depth_.compare_exchange_weak(
+                   cur_depth, cur_depth + 1, std::memory_order_acq_rel,
+                   std::memory_order_acquire)) {
+        }
+        if (cur_depth >= config_.max_queue_size) {
+            return std::unexpected(queue_error::queue_full);
         }
 
         std::string id = generate_message_id();
@@ -544,6 +610,7 @@ public:
 
         auto conn_result = integration::connection_scope::acquire(*db_adapter_);
         if (!conn_result) {
+            decrement_queue_depth();
             return std::unexpected(queue_error::database_error);
         }
         auto& conn_scope = *conn_result;
@@ -556,6 +623,7 @@ public:
 
         auto stmt_result = conn_scope.connection().prepare(sql);
         if (!stmt_result) {
+            decrement_queue_depth();
             return std::unexpected(queue_error::database_error);
         }
         auto& stmt = *stmt_result.value();
@@ -569,20 +637,18 @@ public:
             !stmt.bind_string(7, now_str) ||
             !stmt.bind_string(8, correlation_id) ||
             !stmt.bind_string(9, message_type)) {
+            decrement_queue_depth();
             return std::unexpected(queue_error::database_error);
         }
 
         auto result = stmt.execute();
         if (!result) {
+            decrement_queue_depth();
             return std::unexpected(queue_error::database_error);
         }
 
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.total_enqueued++;
-            stats_.pending_count++;
-        }
+        // Update statistics atomically
+        total_enqueued_.fetch_add(1, std::memory_order_relaxed);
 
         // Record metrics
         monitoring::bridge_metrics_collector::instance().record_message_enqueued(
@@ -594,116 +660,240 @@ public:
         return id;
     }
 
+    static queued_message row_to_message(const integration::database_row& row) {
+        queued_message msg;
+        msg.id = row.get_string(0);
+        msg.destination = row.get_string(1);
+        msg.payload = row.get_string(2);
+        msg.priority = static_cast<int>(row.get_int64(3));
+        msg.state = static_cast<message_state>(row.get_int64(4));
+        msg.created_at = from_sqlite_timestamp(row.get_string(5));
+        msg.scheduled_at = from_sqlite_timestamp(row.get_string(6));
+        msg.attempt_count = static_cast<int>(row.get_int64(7));
+        if (!row.is_null(8)) msg.last_error = row.get_string(8);
+        if (!row.is_null(9)) msg.correlation_id = row.get_string(9);
+        if (!row.is_null(10)) msg.message_type = row.get_string(10);
+        return msg;
+    }
+
     std::optional<queued_message> dequeue_internal(std::string_view destination) {
         if (!db_adapter_) return std::nullopt;
 
         auto now = std::chrono::system_clock::now();
         std::string now_str = to_sqlite_timestamp(now);
 
-        // Acquire connection from pool
         auto conn_result = integration::connection_scope::acquire(*db_adapter_);
         if (!conn_result) {
             return std::nullopt;
         }
         auto& conn_scope = *conn_result;
 
-        // Select highest priority message that is ready
-        std::string sql =
+        constexpr int MAX_CONTENTION_RETRIES = 8;
+
+        if (supports_returning_) {
+            static constexpr const char* kDequeueReturningAllSql =
+                "UPDATE message_queue "
+                "SET state = ?, attempt_count = attempt_count + 1 "
+                "WHERE id = ("
+                "SELECT id FROM ("
+                "SELECT id, priority, scheduled_at FROM ("
+                "SELECT id, priority, scheduled_at FROM message_queue "
+                "WHERE state = ? ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+                ") UNION ALL "
+                "SELECT id, priority, scheduled_at FROM ("
+                "SELECT id, priority, scheduled_at FROM message_queue "
+                "WHERE state = ? AND scheduled_at <= ? "
+                "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+                ")"
+                ") ORDER BY priority ASC, scheduled_at ASC LIMIT 1) "
+                "RETURNING id, destination, payload, priority, state, created_at, "
+                "scheduled_at, attempt_count, last_error, correlation_id, message_type";
+
+            static constexpr const char* kDequeueReturningDestSql =
+                "UPDATE message_queue "
+                "SET state = ?, attempt_count = attempt_count + 1 "
+                "WHERE id = ("
+                "SELECT id FROM ("
+                "SELECT id, priority, scheduled_at FROM ("
+                "SELECT id, priority, scheduled_at FROM message_queue "
+                "WHERE destination = ? AND state = ? "
+                "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+                ") UNION ALL "
+                "SELECT id, priority, scheduled_at FROM ("
+                "SELECT id, priority, scheduled_at FROM message_queue "
+                "WHERE destination = ? AND state = ? AND scheduled_at <= ? "
+                "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+                ")"
+                ") ORDER BY priority ASC, scheduled_at ASC LIMIT 1) "
+                "RETURNING id, destination, payload, priority, state, created_at, "
+                "scheduled_at, attempt_count, last_error, correlation_id, message_type";
+
+            const char* sql = destination.empty() ? kDequeueReturningAllSql
+                                                  : kDequeueReturningDestSql;
+
+            for (int attempt = 0; attempt < MAX_CONTENTION_RETRIES; ++attempt) {
+                auto stmt_result = conn_scope.connection().prepare(sql);
+                if (!stmt_result) {
+                    return std::nullopt;
+                }
+                auto& stmt = *stmt_result.value();
+
+                size_t param = 1;
+                bool bound = stmt.bind_int64(
+                                     param++, static_cast<int>(message_state::processing))
+                                 .has_value();
+                if (bound && !destination.empty()) {
+                    bound = stmt.bind_string(param++, destination).has_value();
+                }
+                bound = bound && stmt.bind_int64(
+                                     param++, static_cast<int>(message_state::pending))
+                                     .has_value();
+                if (bound && !destination.empty()) {
+                    bound = stmt.bind_string(param++, destination).has_value();
+                }
+                bound = bound &&
+                        stmt.bind_int64(
+                            param++, static_cast<int>(message_state::retry_scheduled))
+                            .has_value() &&
+                        stmt.bind_string(param++, now_str).has_value();
+                if (!bound) {
+                    return std::nullopt;
+                }
+
+                auto result = stmt.execute();
+                if (!result) {
+                    // Retry brief SQLITE_BUSY / snapshot contention
+                    std::this_thread::yield();
+                    continue;
+                }
+
+                if (!result.value()->next()) {
+                    return std::nullopt;
+                }
+
+                queued_message msg = row_to_message(result.value()->current_row());
+                decrement_queue_depth();
+                return msg;
+            }
+            return std::nullopt;
+        }
+
+        // Fallback path for SQLite versions without UPDATE ... RETURNING
+        static constexpr const char* kSelectAllSql =
             "SELECT id, destination, payload, priority, state, created_at, "
             "scheduled_at, attempt_count, last_error, correlation_id, message_type "
-            "FROM message_queue "
-            "WHERE (state = ? OR (state = ? AND scheduled_at <= ?))";
+            "FROM message_queue WHERE id = ("
+            "SELECT id FROM ("
+            "SELECT id, priority, scheduled_at FROM ("
+            "SELECT id, priority, scheduled_at FROM message_queue "
+            "WHERE state = ? ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+            ") UNION ALL "
+            "SELECT id, priority, scheduled_at FROM ("
+            "SELECT id, priority, scheduled_at FROM message_queue "
+            "WHERE state = ? AND scheduled_at <= ? "
+            "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+            ")"
+            ") ORDER BY priority ASC, scheduled_at ASC LIMIT 1)";
 
-        if (!destination.empty()) {
-            sql += " AND destination = ?";
-        }
+        static constexpr const char* kSelectDestSql =
+            "SELECT id, destination, payload, priority, state, created_at, "
+            "scheduled_at, attempt_count, last_error, correlation_id, message_type "
+            "FROM message_queue WHERE id = ("
+            "SELECT id FROM ("
+            "SELECT id, priority, scheduled_at FROM ("
+            "SELECT id, priority, scheduled_at FROM message_queue "
+            "WHERE destination = ? AND state = ? "
+            "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+            ") UNION ALL "
+            "SELECT id, priority, scheduled_at FROM ("
+            "SELECT id, priority, scheduled_at FROM message_queue "
+            "WHERE destination = ? AND state = ? AND scheduled_at <= ? "
+            "ORDER BY priority ASC, scheduled_at ASC LIMIT 1"
+            ")"
+            ") ORDER BY priority ASC, scheduled_at ASC LIMIT 1)";
 
-        sql += " ORDER BY priority ASC, scheduled_at ASC LIMIT 1";
+        const char* select_sql =
+            destination.empty() ? kSelectAllSql : kSelectDestSql;
 
-        auto stmt_result = conn_scope.connection().prepare(sql);
-        if (!stmt_result) return std::nullopt;
-        auto& stmt = *stmt_result.value();
+        const char* update_sql =
+            "UPDATE message_queue SET state = ?, attempt_count = attempt_count + 1 "
+            "WHERE id = ? AND state IN (?, ?)";
 
-        int param = 1;
-        if (!stmt.bind_int64(param++, static_cast<int>(message_state::pending))) {
-            return std::nullopt;
-        }
-        if (!stmt.bind_int64(param++, static_cast<int>(message_state::retry_scheduled))) {
-            return std::nullopt;
-        }
-        if (!stmt.bind_string(param++, now_str)) {
-            return std::nullopt;
-        }
-        if (!destination.empty()) {
-            if (!stmt.bind_string(param++, destination)) {
+        for (int attempt = 0; attempt < MAX_CONTENTION_RETRIES; ++attempt) {
+            auto guard = integration::transaction_guard::begin(conn_scope.connection());
+            if (!guard) {
+                std::this_thread::yield();
+                continue;
+            }
+
+            auto stmt_result = conn_scope.connection().prepare(select_sql);
+            if (!stmt_result) return std::nullopt;
+            auto& stmt = *stmt_result.value();
+
+            size_t param = 1;
+            bool bound = true;
+            if (!destination.empty()) {
+                bound = stmt.bind_string(param++, destination).has_value();
+            }
+            bound = bound && stmt.bind_int64(
+                                 param++, static_cast<int>(message_state::pending))
+                                 .has_value();
+            if (bound && !destination.empty()) {
+                bound = stmt.bind_string(param++, destination).has_value();
+            }
+            bound = bound &&
+                    stmt.bind_int64(
+                        param++, static_cast<int>(message_state::retry_scheduled))
+                        .has_value() &&
+                    stmt.bind_string(param++, now_str).has_value();
+            if (!bound) {
                 return std::nullopt;
             }
-        }
 
-        auto result = stmt.execute();
-        if (!result) {
-            return std::nullopt;
-        }
+            auto result = stmt.execute();
+            if (!result) {
+                std::this_thread::yield();
+                continue;
+            }
 
-        std::optional<queued_message> msg_result;
-        if (result.value()->next()) {
-            const auto& row = result.value()->current_row();
-            queued_message msg;
-            msg.id = row.get_string(0);
-            msg.destination = row.get_string(1);
-            msg.payload = row.get_string(2);
-            msg.priority = static_cast<int>(row.get_int64(3));
-            msg.state = static_cast<message_state>(row.get_int64(4));
-            msg.created_at = from_sqlite_timestamp(row.get_string(5));
-            msg.scheduled_at = from_sqlite_timestamp(row.get_string(6));
-            msg.attempt_count = static_cast<int>(row.get_int64(7));
+            if (!result.value()->next()) {
+                return std::nullopt;
+            }
 
-            if (!row.is_null(8)) msg.last_error = row.get_string(8);
-            if (!row.is_null(9)) msg.correlation_id = row.get_string(9);
-            if (!row.is_null(10)) msg.message_type = row.get_string(10);
-
-            msg_result = msg;
-        }
-
-        if (msg_result) {
-            // Update state to processing
-            const char* update_sql =
-                "UPDATE message_queue SET state = ?, attempt_count = attempt_count + 1 "
-                "WHERE id = ?";
+            queued_message msg = row_to_message(result.value()->current_row());
 
             auto update_stmt_result = conn_scope.connection().prepare(update_sql);
-            if (update_stmt_result) {
-                auto& update_stmt = *update_stmt_result.value();
-                if (update_stmt.bind_int64(1, static_cast<int>(message_state::processing)) &&
-                    update_stmt.bind_string(2, msg_result->id)) {
-                    (void)update_stmt.execute();
+            if (!update_stmt_result) return std::nullopt;
+            auto& update_stmt = *update_stmt_result.value();
 
-                    msg_result->state = message_state::processing;
-                    msg_result->attempt_count++;
-                }
+            if (!update_stmt.bind_int64(1, static_cast<int>(message_state::processing)) ||
+                !update_stmt.bind_string(2, msg.id) ||
+                !update_stmt.bind_int64(3, static_cast<int>(message_state::pending)) ||
+                !update_stmt.bind_int64(4, static_cast<int>(message_state::retry_scheduled))) {
+                return std::nullopt;
             }
 
-            // Update statistics
-            {
-                std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-                if (stats_.pending_count > 0) stats_.pending_count--;
-                stats_.processing_count++;
+            auto update_res = update_stmt.execute();
+            if (!update_res || update_res.value()->affected_rows() == 0) {
+                std::this_thread::yield();
+                continue;
             }
+
+            if (!guard->commit()) {
+                std::this_thread::yield();
+                continue;
+            }
+
+            msg.state = message_state::processing;
+            msg.attempt_count++;
+            decrement_queue_depth();
+            return msg;
         }
 
-        return msg_result;
+        return std::nullopt;
     }
 
     std::expected<void, queue_error> ack_internal(std::string_view message_id) {
-        // Get message destination before deletion for metrics
-        std::string destination;
-        {
-            auto msg = get_message_internal(std::string(message_id));
-            if (msg) {
-                destination = msg->destination;
-            }
-        }
-
         if (!db_adapter_) {
             return std::unexpected(queue_error::not_running);
         }
@@ -714,33 +904,87 @@ public:
         }
         auto& conn_scope = *conn_result;
 
-        const char* sql = "DELETE FROM message_queue WHERE id = ?";
+        std::string destination;
+        message_state prev_state = message_state::processing;
 
-        auto stmt_result = conn_scope.connection().prepare(sql);
-        if (!stmt_result) {
-            return std::unexpected(queue_error::database_error);
-        }
-        auto& stmt = *stmt_result.value();
+        if (supports_returning_) {
+            const char* sql =
+                "DELETE FROM message_queue WHERE id = ? RETURNING destination, state";
 
-        if (!stmt.bind_string(1, message_id)) {
-            return std::unexpected(queue_error::database_error);
+            auto stmt_result = conn_scope.connection().prepare(sql);
+            if (!stmt_result) {
+                return std::unexpected(queue_error::database_error);
+            }
+            auto& stmt = *stmt_result.value();
+
+            if (!stmt.bind_string(1, message_id)) {
+                return std::unexpected(queue_error::database_error);
+            }
+
+            auto result = stmt.execute();
+            if (!result) {
+                return std::unexpected(queue_error::database_error);
+            }
+
+            if (!result.value()->next()) {
+                return std::unexpected(queue_error::message_not_found);
+            }
+
+            const auto& row = result.value()->current_row();
+            destination = row.get_string(0);
+            prev_state = static_cast<message_state>(row.get_int64(1));
+        } else {
+            auto guard =
+                integration::transaction_guard::begin(conn_scope.connection());
+            if (!guard) {
+                return std::unexpected(queue_error::database_error);
+            }
+
+            const char* sel_sql =
+                "SELECT destination, state FROM message_queue WHERE id = ?";
+            auto sel_stmt_res = conn_scope.connection().prepare(sel_sql);
+            if (!sel_stmt_res) {
+                return std::unexpected(queue_error::database_error);
+            }
+            if (!(*sel_stmt_res)->bind_string(1, message_id)) {
+                return std::unexpected(queue_error::database_error);
+            }
+            auto sel_res = (*sel_stmt_res)->execute();
+            if (!sel_res) {
+                return std::unexpected(queue_error::database_error);
+            }
+            if (!(*sel_res)->next()) {
+                return std::unexpected(queue_error::message_not_found);
+            }
+            destination = (*sel_res)->current_row().get_string(0);
+            prev_state =
+                static_cast<message_state>((*sel_res)->current_row().get_int64(1));
+
+            const char* del_sql = "DELETE FROM message_queue WHERE id = ?";
+            auto del_stmt_res = conn_scope.connection().prepare(del_sql);
+            if (!del_stmt_res) {
+                return std::unexpected(queue_error::database_error);
+            }
+            if (!(*del_stmt_res)->bind_string(1, message_id)) {
+                return std::unexpected(queue_error::database_error);
+            }
+            auto del_res = (*del_stmt_res)->execute();
+            if (!del_res) {
+                return std::unexpected(queue_error::database_error);
+            }
+            if ((*del_res)->affected_rows() == 0) {
+                return std::unexpected(queue_error::message_not_found);
+            }
+            if (!guard->commit()) {
+                return std::unexpected(queue_error::database_error);
+            }
         }
 
-        auto result = stmt.execute();
-        if (!result) {
-            return std::unexpected(queue_error::database_error);
+        if (prev_state == message_state::pending ||
+            prev_state == message_state::retry_scheduled) {
+            decrement_queue_depth();
         }
-
-        if (result.value()->affected_rows() == 0) {
-            return std::unexpected(queue_error::message_not_found);
-        }
-
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.total_delivered++;
-            if (stats_.processing_count > 0) stats_.processing_count--;
-        }
+        total_delivered_.fetch_add(1, std::memory_order_relaxed);
 
         // Record metrics
         if (!destination.empty()) {
@@ -808,12 +1052,11 @@ public:
             return std::unexpected(queue_error::database_error);
         }
 
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.total_retries++;
-            if (stats_.processing_count > 0) stats_.processing_count--;
-            stats_.retry_scheduled_count++;
+        // Update statistics and queue depth atomically
+        total_retries_.fetch_add(1, std::memory_order_relaxed);
+        if (msg->state == message_state::processing) {
+            increment_queue_depth();
+            worker_cv_.notify_one();
         }
 
         return {};
@@ -901,12 +1144,11 @@ public:
             return std::unexpected(queue_error::database_error);
         }
 
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.total_dead_lettered++;
-            if (stats_.processing_count > 0) stats_.processing_count--;
-            stats_.dead_letter_count++;
+        // Update statistics atomically
+        total_dead_lettered_.fetch_add(1, std::memory_order_relaxed);
+        if (msg->state == message_state::pending ||
+            msg->state == message_state::retry_scheduled) {
+            decrement_queue_depth();
         }
 
         // Record dead letter metric
@@ -1027,7 +1269,8 @@ public:
             {
                 std::unique_lock<std::mutex> lock(worker_mutex_);
                 worker_cv_.wait(lock, [this]() {
-                    return !workers_running_ || queue_depth_internal("") > 0;
+                    return !workers_running_ ||
+                           queue_depth_.load(std::memory_order_acquire) > 0;
                 });
 
                 if (!workers_running_) break;
@@ -1050,15 +1293,10 @@ public:
                 if (result) {
                     ack_internal(msg->id);
 
-                    // Update average delivery time
-                    {
-                        std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-                        double total = stats_.avg_delivery_time_ms *
-                                       (stats_.total_delivered > 0 ? stats_.total_delivered - 1 : 0);
-                        stats_.avg_delivery_time_ms =
-                            (total + static_cast<double>(duration.count())) /
-                            std::max(stats_.total_delivered, size_t{1});
-                    }
+                    delivery_samples_.fetch_add(1, std::memory_order_relaxed);
+                    total_delivery_ms_.fetch_add(
+                        static_cast<uint64_t>(std::max<int64_t>(0, duration.count())),
+                        std::memory_order_relaxed);
 
                     if (delivery_callback_) {
                         delivery_callback_(*msg, true, "");
@@ -1323,14 +1561,8 @@ public:
             return std::unexpected(queue_error::database_error);
         }
 
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            if (stats_.dead_letter_count > 0) stats_.dead_letter_count--;
-            stats_.pending_count++;
-        }
-
-        // Notify workers
+        // Update queue depth atomically and notify workers
+        increment_queue_depth();
         worker_cv_.notify_one();
 
         return {};
@@ -1368,12 +1600,6 @@ public:
             return std::unexpected(queue_error::message_not_found);
         }
 
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            if (stats_.dead_letter_count > 0) stats_.dead_letter_count--;
-        }
-
         return {};
     }
 
@@ -1386,12 +1612,6 @@ public:
         if (!conn_result) return 0;
 
         (void)conn_result->connection().execute("DELETE FROM dead_letter_queue");
-
-        // Update statistics
-        {
-            std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-            stats_.dead_letter_count = 0;
-        }
 
         return count;
     }
@@ -1426,7 +1646,8 @@ public:
             {
                 std::unique_lock<std::mutex> lock(worker_mutex_);
                 worker_cv_.wait_for(lock, std::chrono::milliseconds{100}, [this]() {
-                    return !workers_running_ || queue_depth_internal("") > 0;
+                    return !workers_running_ ||
+                           queue_depth_.load(std::memory_order_acquire) > 0;
                 });
 
                 if (!workers_running_) {
@@ -1444,15 +1665,10 @@ public:
                 if (result) {
                     ack_internal(msg->id);
 
-                    // Update average delivery time
-                    {
-                        std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-                        double total = stats_.avg_delivery_time_ms *
-                                       (stats_.total_delivered > 0 ? stats_.total_delivered - 1 : 0);
-                        stats_.avg_delivery_time_ms =
-                            (total + static_cast<double>(duration.count())) /
-                            std::max(stats_.total_delivered, size_t{1});
-                    }
+                    delivery_samples_.fetch_add(1, std::memory_order_relaxed);
+                    total_delivery_ms_.fetch_add(
+                        static_cast<uint64_t>(std::max<int64_t>(0, duration.count())),
+                        std::memory_order_relaxed);
 
                     if (delivery_callback_) {
                         delivery_callback_(*msg, true, "");
@@ -1739,10 +1955,13 @@ std::vector<queued_message> queue_manager::get_pending(std::string_view destinat
 }
 
 size_t queue_manager::queue_depth() const {
-    return pimpl_->queue_depth_internal("");
+    return pimpl_->queue_depth_.load(std::memory_order_acquire);
 }
 
 size_t queue_manager::queue_depth(std::string_view destination) const {
+    if (destination.empty()) {
+        return pimpl_->queue_depth_.load(std::memory_order_acquire);
+    }
     return pimpl_->queue_depth_internal(destination);
 }
 
@@ -1751,17 +1970,23 @@ std::vector<std::string> queue_manager::destinations() const {
 }
 
 queue_statistics queue_manager::get_statistics() const {
-    std::lock_guard<std::mutex> lock(pimpl_->stats_mutex_);
-    queue_statistics stats = pimpl_->stats_;
+    queue_statistics stats;
+    stats.total_enqueued = pimpl_->total_enqueued_.load(std::memory_order_relaxed);
+    stats.total_delivered = pimpl_->total_delivered_.load(std::memory_order_relaxed);
+    stats.total_dead_lettered =
+        pimpl_->total_dead_lettered_.load(std::memory_order_relaxed);
+    stats.total_retries = pimpl_->total_retries_.load(std::memory_order_relaxed);
+    stats.expired_count = pimpl_->expired_count_.load(std::memory_order_relaxed);
 
-    // Update current counts
-    stats.pending_count = 0;
-    stats.processing_count = 0;
-    stats.retry_scheduled_count = 0;
+    auto samples = pimpl_->delivery_samples_.load(std::memory_order_relaxed);
+    if (samples > 0) {
+        stats.avg_delivery_time_ms =
+            static_cast<double>(pimpl_->total_delivery_ms_.load(std::memory_order_relaxed)) /
+            static_cast<double>(samples);
+    }
 
-    // Query actual counts from database
+    // Query current state counts from database
     if (pimpl_->db_adapter_) {
-        // Acquire connection from pool
         auto conn_result = integration::connection_scope::acquire(*pimpl_->db_adapter_);
         if (conn_result) {
             auto& conn_scope = *conn_result;
@@ -1827,8 +2052,13 @@ queue_statistics queue_manager::get_statistics() const {
 }
 
 void queue_manager::reset_statistics() {
-    std::lock_guard<std::mutex> lock(pimpl_->stats_mutex_);
-    pimpl_->stats_ = queue_statistics{};
+    pimpl_->total_enqueued_.store(0, std::memory_order_relaxed);
+    pimpl_->total_delivered_.store(0, std::memory_order_relaxed);
+    pimpl_->total_dead_lettered_.store(0, std::memory_order_relaxed);
+    pimpl_->total_retries_.store(0, std::memory_order_relaxed);
+    pimpl_->expired_count_.store(0, std::memory_order_relaxed);
+    pimpl_->delivery_samples_.store(0, std::memory_order_relaxed);
+    pimpl_->total_delivery_ms_.store(0, std::memory_order_relaxed);
 }
 
 size_t queue_manager::cleanup_expired() {

@@ -5,6 +5,7 @@
 
 #include "pacs/bridge/protocol/hl7/hl7_parser.h"
 
+#include "pacs/bridge/performance/zero_copy_parser.h"
 #include "pacs/bridge/tracing/trace_manager.h"
 
 #include <algorithm>
@@ -150,7 +151,7 @@ Result<hl7_message> hl7_parser::parse(
 
     // Convert std::expected to Result
     if (result) {
-        return *result;
+        return std::move(*result);
     }
     return to_error_info(result.error());
 }
@@ -192,37 +193,38 @@ Result<hl7_message_header> hl7_parser::extract_header(
         msh_end = data.length();
     }
 
-    // Parse MSH segment
-    auto msh_result = hl7_segment::parse(data.substr(0, msh_end), encoding_result.value());
-    if (!msh_result) {
-        return to_error_info(msh_result.error());
-    }
+    // Parse MSH segment with zero-copy segment_ref
+    performance::hl7_encoding_chars zc_enc;
+    zc_enc.field_separator = encoding_result.value().field_separator;
+    zc_enc.component_separator = encoding_result.value().component_separator;
+    zc_enc.repetition_separator = encoding_result.value().repetition_separator;
+    zc_enc.escape_char = encoding_result.value().escape_character;
+    zc_enc.subcomponent_separator = encoding_result.value().subcomponent_separator;
+
+    performance::segment_ref msh(data.substr(0, msh_end), zc_enc);
 
     // Build header from MSH
     hl7_message_header header;
-    const auto& msh = *msh_result;
-
     header.encoding = encoding_result.value();
-    header.sending_application = std::string(msh.field_value(3));
-    header.sending_facility = std::string(msh.field_value(4));
-    header.receiving_application = std::string(msh.field_value(5));
-    header.receiving_facility = std::string(msh.field_value(6));
+    header.sending_application = std::string(msh.field(3).get());
+    header.sending_facility = std::string(msh.field(4).get());
+    header.receiving_application = std::string(msh.field(5).get());
+    header.receiving_facility = std::string(msh.field(6).get());
 
-    if (auto ts = hl7_timestamp::parse(msh.field_value(7))) {
+    if (auto ts = hl7_timestamp::parse(msh.field(7).get())) {
         header.timestamp = *ts;
     }
 
-    header.security = std::string(msh.field_value(8));
+    header.security = std::string(msh.field(8).get());
 
-    const auto& type_field = msh.field(9);
-    header.type_string = std::string(type_field.component(1).value());
+    header.type_string = std::string(msh.component(9, 1).get());
     header.type = parse_message_type(header.type_string);
-    header.trigger_event = std::string(type_field.component(2).value());
-    header.message_structure = std::string(type_field.component(3).value());
+    header.trigger_event = std::string(msh.component(9, 2).get());
+    header.message_structure = std::string(msh.component(9, 3).get());
 
-    header.message_control_id = std::string(msh.field_value(10));
-    header.processing_id = std::string(msh.field_value(11));
-    header.version_id = std::string(msh.field_value(12));
+    header.message_control_id = std::string(msh.field(10).get());
+    header.processing_id = std::string(msh.field(11).get());
+    header.version_id = std::string(msh.field(12).get());
 
     return header;
 }
@@ -253,7 +255,6 @@ std::string hl7_parser::unescape(std::string_view data,
 
     for (size_t i = 0; i < data.length(); ++i) {
         if (data[i] == encoding.escape_character && i + 2 < data.length()) {
-            char next = data[i + 1];
             size_t end_escape = data.find(encoding.escape_character, i + 1);
 
             if (end_escape != std::string_view::npos) {
@@ -353,7 +354,7 @@ Result<hl7_segment> hl7_parser::parse_segment(
     std::string_view segment_data, const hl7_encoding_characters& encoding) {
     auto result = hl7_segment::parse(segment_data, encoding);
     if (result) {
-        return *result;
+        return std::move(*result);
     }
     return to_error_info(result.error());
 }
