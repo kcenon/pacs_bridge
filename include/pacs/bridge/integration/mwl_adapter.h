@@ -27,7 +27,7 @@
 
 // Forward declaration for shared database support
 #ifdef PACS_BRIDGE_HAS_PACS_SYSTEM
-namespace pacs::storage {
+namespace kcenon::pacs::storage {
 class index_database;
 }
 #endif
@@ -279,7 +279,7 @@ create_mwl_adapter(const std::string& database_path = "");
  *         or memory_mwl_adapter if db is null/closed
  */
 [[nodiscard]] std::shared_ptr<mwl_adapter>
-create_mwl_adapter(std::shared_ptr<pacs::storage::index_database> db);
+create_mwl_adapter(std::shared_ptr<kcenon::pacs::storage::index_database> db);
 #endif
 
 }  // namespace pacs::bridge::integration

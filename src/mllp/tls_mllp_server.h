@@ -83,6 +83,10 @@ public:
     receive(size_t max_bytes, std::chrono::milliseconds timeout) override;
 
     [[nodiscard]] std::expected<size_t, network_error>
+    receive_into(std::span<uint8_t> buffer,
+                 std::chrono::milliseconds timeout) override;
+
+    [[nodiscard]] std::expected<size_t, network_error>
     send(std::span<const uint8_t> data) override;
 
     void close() override;
@@ -140,9 +144,13 @@ private:
     uint16_t remote_port_;
     SSL* ssl_;
 
-    // Statistics (thread-safe)
-    mutable std::mutex stats_mutex_;
-    session_stats stats_;
+    // Statistics (lock-free atomics)
+    std::chrono::system_clock::time_point connected_at_{};
+    std::atomic<size_t> bytes_received_{0};
+    std::atomic<size_t> bytes_sent_{0};
+    std::atomic<size_t> messages_received_{0};
+    std::atomic<size_t> messages_sent_{0};
+    std::atomic<int64_t> last_activity_ns_{0};
 
     std::atomic<bool> is_open_{true};
     bool handshake_completed_ = false;

@@ -428,6 +428,205 @@ bool test_rate_limiter_per_ip_flood_isolation() {
     return true;
 }
 
+// =============================================================================
+// 6. Unreachable pool: no mutex deadlock across connect() & fast teardown
+// =============================================================================
+bool test_mllp_pool_unreachable_no_deadlock_fast_shutdown() {
+#if defined(_WIN32)
+    return true;
+#else
+    // Reserve an unused loopback port and close it immediately
+    int probe_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT(probe_fd >= 0, "Failed to open probe socket");
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(0);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    TEST_ASSERT(::bind(probe_fd, reinterpret_cast<sockaddr*>(&addr),
+                       sizeof(addr)) == 0,
+                "Failed to bind ephemeral probe socket");
+    socklen_t len = sizeof(addr);
+    TEST_ASSERT(::getsockname(probe_fd, reinterpret_cast<sockaddr*>(&addr),
+                              &len) == 0,
+                "Failed to query probe port");
+    uint16_t unused_port = ntohs(addr.sin_port);
+    ::close(probe_fd);
+
+    mllp_pool_config pool_cfg;
+    pool_cfg.client_config.host = "127.0.0.1";
+    pool_cfg.client_config.port = unused_port;
+    pool_cfg.client_config.connect_timeout = std::chrono::milliseconds{100};
+    pool_cfg.client_config.io_timeout = std::chrono::milliseconds{100};
+    pool_cfg.min_connections = 3;
+    pool_cfg.max_connections = 4;
+    pool_cfg.health_check_interval = std::chrono::seconds{30};
+
+    auto start = std::chrono::steady_clock::now();
+    {
+        mllp_connection_pool pool(pool_cfg);
+
+        // Concurrent statistics + send against unreachable backend must not deadlock
+        std::atomic<int> stats_reads{0};
+        std::thread reader([&]() {
+            for (int i = 0; i < 10; ++i) {
+                auto st = pool.statistics();
+                (void)st;
+                stats_reads.fetch_add(1, std::memory_order_relaxed);
+                std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            }
+        });
+
+        auto send_res = pool.send(mllp_message::from_string(sample_hl7_adt(1)));
+        TEST_ASSERT(!send_res.has_value(),
+                    "Send to unreachable server should fail cleanly");
+        reader.join();
+        TEST_ASSERT(stats_reads.load() == 10,
+                    "Statistics reads should complete without blocking");
+    }
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    TEST_ASSERT(elapsed < std::chrono::milliseconds{3000},
+                "Pool destruction should interrupt health_check_interval wait");
+
+    return true;
+#endif
+}
+
+// =============================================================================
+// 7. Concurrent close_session() during active session I/O (no UAF / TSan race)
+// =============================================================================
+bool test_mllp_concurrent_close_session_no_uaf() {
+#if defined(_WIN32)
+    return true;
+#else
+    constexpr uint16_t kPort = 13606;
+
+    mllp_server_config cfg;
+    cfg.port = kPort;
+    cfg.bind_address = "127.0.0.1";
+    cfg.max_connections = 16;
+    cfg.idle_timeout = std::chrono::seconds{5};
+
+    mllp_server server(cfg);
+    server.set_message_handler(make_ack_handler);
+    TEST_ASSERT(server.start().has_value(),
+                "Concurrent close_session server should start");
+
+    std::atomic<bool> stop_closer{false};
+    std::thread closer([&]() {
+        while (!stop_closer.load(std::memory_order_acquire)) {
+            auto active = server.active_sessions();
+            for (const auto& s : active) {
+                server.close_session(s.session_id, false);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+    });
+
+    std::vector<std::thread> clients;
+    for (int i = 0; i < 4; ++i) {
+        clients.emplace_back([i]() {
+            for (int iter = 0; iter < 5; ++iter) {
+                mllp_client_config ccfg;
+                ccfg.host = "127.0.0.1";
+                ccfg.port = kPort;
+                ccfg.connect_timeout = std::chrono::milliseconds{500};
+                ccfg.io_timeout = std::chrono::milliseconds{500};
+                ccfg.retry_count = 0;
+                mllp_client client(ccfg);
+                if (client.connect()) {
+                    (void)client.send(
+                        mllp_message::from_string(sample_hl7_adt(i * 10 + iter)));
+                    client.disconnect(false);
+                }
+            }
+        });
+    }
+
+    for (auto& t : clients) {
+        t.join();
+    }
+    stop_closer.store(true, std::memory_order_release);
+    closer.join();
+    server.stop(true);
+    return true;
+#endif
+}
+
+// =============================================================================
+// 8. Large payload + split FS/CR delimiter + pipelined multi-frame cursor test
+// =============================================================================
+bool test_mllp_large_and_split_delimiter_framing() {
+#if defined(_WIN32)
+    return true;
+#else
+    constexpr uint16_t kPort = 13607;
+
+    mllp_server_config cfg;
+    cfg.port = kPort;
+    cfg.bind_address = "127.0.0.1";
+    cfg.max_message_size = 256 * 1024;
+    cfg.idle_timeout = std::chrono::seconds{5};
+
+    std::mutex recv_mutex;
+    std::vector<std::string> received;
+
+    mllp_server server(cfg);
+    server.set_message_handler(
+        [&](const mllp_message& msg, const mllp_session_info&) {
+            std::lock_guard lock(recv_mutex);
+            received.push_back(msg.to_string());
+            return std::optional<mllp_message>{};
+        });
+    TEST_ASSERT(server.start().has_value(),
+                "Large framing server should start");
+
+    int fd = connect_raw_loopback(kPort);
+    TEST_ASSERT(fd >= 0, "Failed to connect raw client for large frame test");
+
+    // Payload > 32 KB with stray 0x1c NOT followed by 0x0d inside body
+    std::string body1(36000, 'X');
+    body1[1000] = static_cast<char>(MLLP_END_BYTE);
+    body1[1001] = 'A';
+    const std::string body2 = sample_hl7_adt(42);
+
+    std::string part1;
+    part1.push_back(MLLP_START_BYTE);
+    part1 += body1;
+    part1.push_back(MLLP_END_BYTE);  // Split right between FS and CR
+
+    std::string part2;
+    part2.push_back(MLLP_CARRIAGE_RETURN);
+    part2.push_back(MLLP_START_BYTE);
+    part2 += body2;
+    part2.push_back(MLLP_END_BYTE);
+    part2.push_back(MLLP_CARRIAGE_RETURN);
+
+    ssize_t s1 = ::send(fd, part1.data(), part1.size(), 0);
+    TEST_ASSERT(s1 == static_cast<ssize_t>(part1.size()),
+                "First split frame send should succeed");
+    std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    ssize_t s2 = ::send(fd, part2.data(), part2.size(), 0);
+    TEST_ASSERT(s2 == static_cast<ssize_t>(part2.size()),
+                "Second split+pipelined send should succeed");
+
+    TEST_ASSERT(wait_for([&]() {
+        std::lock_guard lock(recv_mutex);
+        return received.size() == 2;
+    }, std::chrono::milliseconds{3000}), "Should receive both frames cleanly");
+
+    {
+        std::lock_guard lock(recv_mutex);
+        TEST_ASSERT(received[0] == body1, "Large message content must match");
+        TEST_ASSERT(received[1] == body2, "Pipelined second message must match");
+    }
+
+    ::close(fd);
+    server.stop(true);
+    return true;
+#endif
+}
+
 }  // namespace pacs::bridge::mllp::test
 
 int main() {
@@ -442,6 +641,9 @@ int main() {
     RUN_TEST(test_mllp_oversized_frame_rejection);
     RUN_TEST(test_mllp_malformed_and_fragmented_recovery);
     RUN_TEST(test_rate_limiter_per_ip_flood_isolation);
+    RUN_TEST(test_mllp_pool_unreachable_no_deadlock_fast_shutdown);
+    RUN_TEST(test_mllp_concurrent_close_session_no_uaf);
+    RUN_TEST(test_mllp_large_and_split_delimiter_framing);
 
     std::cout << "\nResults: " << passed << " passed, " << failed << " failed"
               << std::endl;

@@ -14,7 +14,10 @@
 #include "pacs/bridge/integration/thread_adapter.h"
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
-#include <kcenon/thread/thread_pool.h>
+#include <kcenon/thread/core/job.h>
+#include <kcenon/thread/core/thread_pool.h>
+#include <kcenon/thread/core/thread_worker.h>
+#include <kcenon/thread/interfaces/thread_context.h>
 #endif
 
 #include <algorithm>
@@ -28,6 +31,25 @@
 namespace pacs::bridge::integration {
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
+
+namespace {
+
+template <typename Fn>
+class inline_thread_job final : public kcenon::thread::job {
+public:
+    explicit inline_thread_job(Fn fn, const std::string& name = "thread_task")
+        : kcenon::thread::job(name), fn_(std::move(fn)) {}
+
+    [[nodiscard]] auto do_work() -> kcenon::common::VoidResult override {
+        fn_();
+        return kcenon::common::ok();
+    }
+
+private:
+    Fn fn_;
+};
+
+}  // namespace
 
 // =============================================================================
 // thread_pool_adapter - Wraps thread_system's thread_pool
@@ -56,7 +78,22 @@ public:
         }
 
         config_ = config;
-        pool_ = std::make_shared<kcenon::thread::thread_pool>(config.name);
+        kcenon::thread::thread_context context;
+        pool_ = std::make_shared<kcenon::thread::thread_pool>(config.name, context);
+
+        const size_t thread_count = std::max(config.min_threads, size_t{1});
+        std::vector<std::unique_ptr<kcenon::thread::thread_worker>> workers;
+        workers.reserve(thread_count);
+        for (size_t i = 0; i < thread_count; ++i) {
+            workers.push_back(
+                std::make_unique<kcenon::thread::thread_worker>(false, context));
+        }
+
+        auto enqueue_res = pool_->enqueue_batch(std::move(workers));
+        if (enqueue_res.is_err()) {
+            pool_.reset();
+            return false;
+        }
 
         auto result = pool_->start();
         if (!result.is_ok()) {
@@ -75,7 +112,7 @@ public:
             return;
         }
 
-        pool_->stop(!wait_for_completion);
+        (void)pool_->stop(!wait_for_completion);
         running_.store(false, std::memory_order_release);
     }
 
@@ -104,8 +141,9 @@ protected:
             return;
         }
 
-        // thread_pool's submit returns a future; we discard it for fire-and-forget
-        (void)pool_->submit(std::move(task));
+        auto job_obj = std::make_unique<inline_thread_job<std::function<void()>>>(
+            std::move(task), "thread_adapter_task");
+        (void)pool_->enqueue(std::move(job_obj));
     }
 
 private:

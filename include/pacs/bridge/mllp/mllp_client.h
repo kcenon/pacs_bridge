@@ -272,6 +272,7 @@ public:
     [[nodiscard]] statistics get_statistics() const;
 
 private:
+    friend class mllp_connection_pool;
     class impl;
     std::unique_ptr<impl> pimpl_;
 };

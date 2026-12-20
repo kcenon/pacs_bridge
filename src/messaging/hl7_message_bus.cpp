@@ -21,7 +21,11 @@
 #include <kcenon/messaging/core/message_bus.h>
 #include <kcenon/messaging/core/message.h>
 #include <kcenon/messaging/backends/standalone_backend.h>
+#if __has_include(<kcenon/container/container.h>)
+#include <kcenon/container/container.h>
+#elif __has_include(<core/container.h>)
 #include <core/container.h>
+#endif
 #endif
 
 namespace pacs::bridge::messaging {
@@ -272,13 +276,13 @@ public:
                 }
 
                 // Convert messaging_system message to HL7 message
-                auto raw_opt = msg.payload().get_value("raw_message");
-                if (!raw_opt || raw_opt->type != container_module::value_types::string_value) {
+                auto raw_opt = msg.payload().get("raw_message");
+                if (!raw_opt || !std::holds_alternative<std::string>(raw_opt->data)) {
                     return kcenon::common::ok();
                 }
-                auto raw = std::get<std::string>(raw_opt->data);
+                const auto& raw = std::get<std::string>(raw_opt->data);
 
-                hl7::hl7_parser parser;
+                static thread_local hl7::hl7_parser parser;
                 auto parse_result = parser.parse(raw);
                 if (!parse_result.is_ok()) {
                     return kcenon::common::ok();
