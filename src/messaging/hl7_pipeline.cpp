@@ -127,9 +127,13 @@ public:
 
     std::expected<hl7::hl7_message, pipeline_error> process(
         const hl7::hl7_message& message) {
+        return process_moved(hl7::hl7_message(message));
+    }
+
+    std::expected<hl7::hl7_message, pipeline_error> process_moved(
+        hl7::hl7_message current_message) {
 
         auto start_time = std::chrono::steady_clock::now();
-        hl7::hl7_message current_message = message;
 
         std::shared_lock lock(mutex_);
 
@@ -224,14 +228,14 @@ public:
     std::expected<hl7::hl7_message, pipeline_error> process(
         std::string_view raw_data) {
 
-        hl7::hl7_parser parser;
+        static thread_local hl7::hl7_parser parser;
         auto parse_result = parser.parse(raw_data);
 
         if (!parse_result.is_ok()) {
             return std::unexpected(pipeline_error::stage_failed);
         }
 
-        return process(parse_result.value());
+        return process_moved(std::move(parse_result.value()));
     }
 
     std::expected<void, pipeline_error> start(

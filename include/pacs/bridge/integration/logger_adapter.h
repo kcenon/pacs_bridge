@@ -14,6 +14,11 @@
 #include <string>
 #include <string_view>
 
+// Forward declaration for ILogger integration
+namespace kcenon::common::interfaces {
+class ILogger;
+}
+
 namespace pacs::bridge::integration {
 
 /**
@@ -107,11 +112,6 @@ public:
  */
 [[nodiscard]] std::unique_ptr<logger_adapter> create_logger(
     std::string_view name);
-
-// Forward declaration for ILogger integration
-namespace kcenon::common::interfaces {
-class ILogger;
-}
 
 /**
  * @brief Create a logger instance wrapping ILogger

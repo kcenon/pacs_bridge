@@ -84,17 +84,41 @@ struct work_stealing_queue<T>::impl {
         std::atomic<int64_t> value{0};
     };
 
-    std::vector<std::atomic<T*>> buffer;
-    size_t capacity_mask;
+    struct circular_array {
+        size_t capacity;
+        size_t mask;
+        std::unique_ptr<std::atomic<T*>[]> slots;
+
+        explicit circular_array(size_t cap)
+            : capacity(cap),
+              mask(cap - 1),
+              slots(std::make_unique<std::atomic<T*>[]>(cap)) {
+            for (size_t i = 0; i < cap; ++i) {
+                slots[i].store(nullptr, std::memory_order_relaxed);
+            }
+        }
+
+        T* get(int64_t index) const noexcept {
+            return slots[static_cast<size_t>(index) & mask].load(
+                std::memory_order_relaxed);
+        }
+
+        void put(int64_t index, T* value) noexcept {
+            slots[static_cast<size_t>(index) & mask].store(
+                value, std::memory_order_relaxed);
+        }
+    };
+
+    std::atomic<circular_array*> array{nullptr};
+    std::vector<std::unique_ptr<circular_array>> arrays;
     padded_atomic_size top;
     padded_atomic_size bottom;
 
-    explicit impl(size_t cap)
-        : buffer(next_power_of_2(cap)),
-          capacity_mask(next_power_of_2(cap) - 1) {
-        for (auto& slot : buffer) {
-            slot.store(nullptr, std::memory_order_relaxed);
-        }
+    explicit impl(size_t cap) {
+        size_t initial_cap = next_power_of_2(cap);
+        auto initial = std::make_unique<circular_array>(initial_cap);
+        array.store(initial.get(), std::memory_order_relaxed);
+        arrays.push_back(std::move(initial));
     }
 
     ~impl() {
@@ -105,23 +129,41 @@ struct work_stealing_queue<T>::impl {
         }
     }
 
+    circular_array* grow(circular_array* old_arr, int64_t t, int64_t b) {
+        size_t new_cap = old_arr->capacity * 2;
+        auto new_arr = std::make_unique<circular_array>(new_cap);
+        for (int64_t i = t; i < b; ++i) {
+            new_arr->put(i, old_arr->get(i));
+        }
+        circular_array* raw = new_arr.get();
+        arrays.push_back(std::move(new_arr));
+        array.store(raw, std::memory_order_release);
+        return raw;
+    }
+
     void push(T item) {
         int64_t b = bottom.value.load(std::memory_order_relaxed);
-        buffer[b & capacity_mask].store(new T(std::move(item)),
-                                        std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        bottom.value.store(b + 1, std::memory_order_relaxed);
+        int64_t t = top.value.load(std::memory_order_acquire);
+        circular_array* a = array.load(std::memory_order_relaxed);
+
+        if (b - t >= static_cast<int64_t>(a->capacity)) {
+            a = grow(a, t, b);
+        }
+
+        a->put(b, new T(std::move(item)));
+        bottom.value.store(b + 1, std::memory_order_release);
     }
 
     std::optional<T> try_pop() {
         int64_t b = bottom.value.load(std::memory_order_relaxed) - 1;
+        circular_array* a = array.load(std::memory_order_relaxed);
         bottom.value.store(b, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_seq_cst);
         int64_t t = top.value.load(std::memory_order_relaxed);
 
         if (t <= b) {
             // Non-empty queue
-            T* item = buffer[b & capacity_mask].load(std::memory_order_relaxed);
+            T* item = a->get(b);
             if (t == b) {
                 // Last item - potential race with steal
                 if (!top.value.compare_exchange_strong(
@@ -149,7 +191,8 @@ struct work_stealing_queue<T>::impl {
         int64_t b = bottom.value.load(std::memory_order_acquire);
 
         if (t < b) {
-            T* item = buffer[t & capacity_mask].load(std::memory_order_relaxed);
+            circular_array* a = array.load(std::memory_order_acquire);
+            T* item = a->get(t);
             if (!top.value.compare_exchange_strong(
                     t, t + 1, std::memory_order_seq_cst,
                     std::memory_order_relaxed)) {

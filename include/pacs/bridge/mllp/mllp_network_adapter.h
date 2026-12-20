@@ -15,8 +15,10 @@
  * @see https://github.com/kcenon/pacs_bridge/issues/277
  */
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -193,6 +195,28 @@ public:
      */
     [[nodiscard]] virtual std::expected<std::vector<uint8_t>, network_error>
     receive(size_t max_bytes, std::chrono::milliseconds timeout) = 0;
+
+    /**
+     * @brief Receive data directly into a caller-provided buffer
+     *
+     * Avoids per-read heap allocations when the caller reuses a receive buffer.
+     *
+     * @param buffer Destination span to populate
+     * @param timeout Maximum time to wait for data
+     * @return Number of bytes received, or error
+     */
+    [[nodiscard]] virtual std::expected<size_t, network_error>
+    receive_into(std::span<uint8_t> buffer, std::chrono::milliseconds timeout) {
+        auto result = receive(buffer.size(), timeout);
+        if (!result) {
+            return std::unexpected(result.error());
+        }
+        size_t n = std::min(buffer.size(), result->size());
+        if (n > 0) {
+            std::memcpy(buffer.data(), result->data(), n);
+        }
+        return n;
+    }
 
     /**
      * @brief Send data over the connection
