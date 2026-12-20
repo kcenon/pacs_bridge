@@ -85,6 +85,22 @@ std::string to_lower(std::string_view str) {
 }
 
 /**
+ * @brief Case-insensitive ASCII equality without allocations
+ */
+bool equals_ignore_case(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * @brief Check if a string contains another string (case-insensitive)
  */
 bool contains_ignore_case(std::string_view haystack, std::string_view needle) {
@@ -741,7 +757,52 @@ mapping::fhir_imaging_study imaging_study_resource::to_mapping_struct() const {
 class in_memory_study_storage::impl {
 public:
     std::unordered_map<std::string, mapping::dicom_study> studies;
+    std::unordered_map<std::string, std::string> uid_index;
+    std::unordered_map<std::string, std::vector<std::string>> patient_index;
+    std::unordered_map<std::string, std::vector<std::string>> accession_index;
     mutable std::shared_mutex mutex;
+
+    static void erase_id_from_bucket(
+        std::unordered_map<std::string, std::vector<std::string>>& index,
+        const std::string& key, const std::string& id) {
+        if (key.empty()) {
+            return;
+        }
+        auto it = index.find(key);
+        if (it == index.end()) {
+            return;
+        }
+        auto& ids = it->second;
+        ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+        if (ids.empty()) {
+            index.erase(it);
+        }
+    }
+
+    void add_to_indexes(const std::string& id,
+                        const mapping::dicom_study& study) {
+        if (!study.study_instance_uid.empty()) {
+            uid_index[study.study_instance_uid] = id;
+        }
+        if (!study.patient_id.empty()) {
+            patient_index[study.patient_id].push_back(id);
+        }
+        if (!study.accession_number.empty()) {
+            accession_index[study.accession_number].push_back(id);
+        }
+    }
+
+    void remove_from_indexes(const std::string& id,
+                             const mapping::dicom_study& old) {
+        if (!old.study_instance_uid.empty()) {
+            auto uit = uid_index.find(old.study_instance_uid);
+            if (uit != uid_index.end() && uit->second == id) {
+                uid_index.erase(uit);
+            }
+        }
+        erase_id_from_bucket(patient_index, old.patient_id, id);
+        erase_id_from_bucket(accession_index, old.accession_number, id);
+    }
 };
 
 in_memory_study_storage::in_memory_study_storage()
@@ -752,7 +813,14 @@ in_memory_study_storage::~in_memory_study_storage() = default;
 bool in_memory_study_storage::store(const std::string& id,
                                     const mapping::dicom_study& study) {
     std::unique_lock lock(pimpl_->mutex);
-    pimpl_->studies[id] = study;
+    if (auto it = pimpl_->studies.find(id); it != pimpl_->studies.end()) {
+        pimpl_->remove_from_indexes(id, it->second);
+        it->second = study;
+        pimpl_->add_to_indexes(id, it->second);
+    } else {
+        auto [inserted_it, _] = pimpl_->studies.emplace(id, study);
+        pimpl_->add_to_indexes(id, inserted_it->second);
+    }
     return true;
 }
 
@@ -769,9 +837,11 @@ std::optional<mapping::dicom_study> in_memory_study_storage::get(
 std::optional<mapping::dicom_study> in_memory_study_storage::get_by_uid(
     const std::string& uid) const {
     std::shared_lock lock(pimpl_->mutex);
-    for (const auto& [id, study] : pimpl_->studies) {
-        if (study.study_instance_uid == uid) {
-            return study;
+    auto idx_it = pimpl_->uid_index.find(uid);
+    if (idx_it != pimpl_->uid_index.end()) {
+        auto study_it = pimpl_->studies.find(idx_it->second);
+        if (study_it != pimpl_->studies.end()) {
+            return study_it->second;
         }
     }
     return std::nullopt;
@@ -782,54 +852,101 @@ std::vector<mapping::dicom_study> in_memory_study_storage::search(
     const std::optional<std::string>& accession_number,
     const std::optional<std::string>& status,
     const std::optional<std::string>& modality) const {
-    std::shared_lock lock(pimpl_->mutex);
-    std::vector<mapping::dicom_study> results;
-
-    for (const auto& [id, study] : pimpl_->studies) {
-        bool matches = true;
-
-        // Filter by patient ID
-        if (patient_id.has_value() && !patient_id->empty()) {
-            // Handle Patient/xxx reference format
-            std::string patient_id_value = *patient_id;
-            if (patient_id_value.find("Patient/") == 0) {
-                patient_id_value = patient_id_value.substr(8);
-            }
-            if (study.patient_id != patient_id_value) {
-                matches = false;
-            }
+    // Hoist filter normalization outside lock and scan loops
+    const bool has_patient_filter =
+        patient_id.has_value() && !patient_id->empty();
+    std::string patient_key;
+    if (has_patient_filter) {
+        std::string_view pv = *patient_id;
+        if (pv.starts_with("Patient/")) {
+            pv.remove_prefix(8);
         }
+        patient_key.assign(pv);
+    }
 
-        // Filter by accession number
-        if (matches && accession_number.has_value() &&
-            !accession_number->empty()) {
-            if (study.accession_number != *accession_number) {
-                matches = false;
-            }
+    const bool has_accession_filter =
+        accession_number.has_value() && !accession_number->empty();
+    const std::string_view accession_sv =
+        has_accession_filter ? std::string_view(*accession_number)
+                             : std::string_view{};
+
+    const bool has_status_filter = status.has_value() && !status->empty();
+    const std::string_view status_sv =
+        has_status_filter ? std::string_view(*status) : std::string_view{};
+
+    const bool has_modality_filter = modality.has_value() && !modality->empty();
+    const std::string_view modality_sv =
+        has_modality_filter ? std::string_view(*modality) : std::string_view{};
+
+    auto study_matches = [&](const mapping::dicom_study& study) -> bool {
+        if (has_patient_filter && study.patient_id != patient_key) {
+            return false;
         }
-
-        // Filter by status
-        if (matches && status.has_value() && !status->empty()) {
-            if (to_lower(study.status) != to_lower(*status)) {
-                matches = false;
-            }
+        if (has_accession_filter && study.accession_number != accession_sv) {
+            return false;
         }
-
-        // Filter by modality (check any series)
-        if (matches && modality.has_value() && !modality->empty()) {
+        if (has_status_filter && !equals_ignore_case(study.status, status_sv)) {
+            return false;
+        }
+        if (has_modality_filter) {
             bool modality_match = false;
             for (const auto& series : study.series) {
-                if (to_lower(series.modality) == to_lower(*modality)) {
+                if (equals_ignore_case(series.modality, modality_sv)) {
                     modality_match = true;
                     break;
                 }
             }
             if (!modality_match) {
-                matches = false;
+                return false;
             }
         }
+        return true;
+    };
 
-        if (matches) {
+    std::shared_lock lock(pimpl_->mutex);
+    std::vector<mapping::dicom_study> results;
+
+    // Narrow candidate set using secondary indexes when non-empty keys match
+    const std::vector<std::string>* candidate_ids = nullptr;
+    if (has_accession_filter && has_patient_filter && !patient_key.empty()) {
+        auto acc_it = pimpl_->accession_index.find(*accession_number);
+        auto pat_it = pimpl_->patient_index.find(patient_key);
+        if (acc_it == pimpl_->accession_index.end() ||
+            pat_it == pimpl_->patient_index.end()) {
+            return results;
+        }
+        candidate_ids = (acc_it->second.size() <= pat_it->second.size())
+                            ? &acc_it->second
+                            : &pat_it->second;
+    } else if (has_accession_filter) {
+        auto acc_it = pimpl_->accession_index.find(*accession_number);
+        if (acc_it == pimpl_->accession_index.end()) {
+            return results;
+        }
+        candidate_ids = &acc_it->second;
+    } else if (has_patient_filter && !patient_key.empty()) {
+        auto pat_it = pimpl_->patient_index.find(patient_key);
+        if (pat_it == pimpl_->patient_index.end()) {
+            return results;
+        }
+        candidate_ids = &pat_it->second;
+    }
+
+    if (candidate_ids != nullptr) {
+        results.reserve(candidate_ids->size());
+        for (const auto& id : *candidate_ids) {
+            auto study_it = pimpl_->studies.find(id);
+            if (study_it != pimpl_->studies.end() &&
+                study_matches(study_it->second)) {
+                results.push_back(study_it->second);
+            }
+        }
+        return results;
+    }
+
+    for (const auto& [id, study] : pimpl_->studies) {
+        (void)id;
+        if (study_matches(study)) {
             results.push_back(study);
         }
     }
@@ -849,12 +966,21 @@ std::vector<std::string> in_memory_study_storage::keys() const {
 
 bool in_memory_study_storage::remove(const std::string& id) {
     std::unique_lock lock(pimpl_->mutex);
-    return pimpl_->studies.erase(id) > 0;
+    auto it = pimpl_->studies.find(id);
+    if (it == pimpl_->studies.end()) {
+        return false;
+    }
+    pimpl_->remove_from_indexes(id, it->second);
+    pimpl_->studies.erase(it);
+    return true;
 }
 
 void in_memory_study_storage::clear() {
     std::unique_lock lock(pimpl_->mutex);
     pimpl_->studies.clear();
+    pimpl_->uid_index.clear();
+    pimpl_->patient_index.clear();
+    pimpl_->accession_index.clear();
 }
 
 // =============================================================================

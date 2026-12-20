@@ -14,7 +14,6 @@
 #include <iomanip>
 
 #ifdef PACS_BRIDGE_HAS_MONITORING_SYSTEM
-#include <kcenon/monitoring/tracing/trace_context.h>
 #include <kcenon/monitoring/tracing/distributed_tracer.h>
 #include <kcenon/monitoring/exporters/trace_exporters.h>
 #endif

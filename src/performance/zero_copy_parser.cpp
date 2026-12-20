@@ -6,6 +6,7 @@
 #include "pacs/bridge/performance/zero_copy_parser.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <unordered_map>
 #include <vector>
@@ -55,6 +56,7 @@ void segment_ref::index_fields() const {
     if (fields_indexed_) return;
 
     fields_.clear();
+    fields_.reserve(16);
 
     // For MSH segment, field 1 is the field separator itself
     bool is_msh = (data_.size() >= 3 && data_.substr(0, 3) == "MSH");
@@ -186,13 +188,45 @@ bool segment_ref::is_msh() const noexcept {
 // =============================================================================
 
 struct zero_copy_parser::impl {
+    static constexpr size_t kInlineCapacity = 16;
+    static constexpr size_t kLargeIndexThreshold = 32;
+    static constexpr uint32_t kInvalidPackedId = 0xFFFFFFFFu;
+
+    struct segment_entry {
+        uint32_t packed_id = kInvalidPackedId;
+        std::string_view data;
+    };
+
+    [[nodiscard]] static constexpr uint32_t pack_seg_id(
+        std::string_view id) noexcept {
+        if (id.size() != 3) {
+            return kInvalidPackedId;
+        }
+        return (static_cast<uint32_t>(static_cast<uint8_t>(id[0])) << 16) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(id[1])) << 8) |
+               static_cast<uint32_t>(static_cast<uint8_t>(id[2]));
+    }
+
     std::string_view data;
     hl7_encoding_chars encoding;
     zero_copy_config config;
-    std::vector<std::string_view> segment_data;
-    std::unordered_map<std::string, std::vector<size_t>> segment_index;
+    std::array<segment_entry, kInlineCapacity> inline_segments{};
+    size_t inline_count = 0;
+    std::vector<segment_entry> extra_segments;
+    std::unordered_map<uint32_t, std::vector<size_t>> large_index;
     std::chrono::nanoseconds parse_duration{0};
     bool parsed = false;
+
+    [[nodiscard]] size_t total_segments() const noexcept {
+        return inline_count + extra_segments.size();
+    }
+
+    [[nodiscard]] const segment_entry& entry_at(size_t index) const noexcept {
+        if (index < inline_count) {
+            return inline_segments[index];
+        }
+        return extra_segments[index - inline_count];
+    }
 
     std::expected<void, performance_error> parse() {
         auto start = std::chrono::steady_clock::now();
@@ -218,10 +252,9 @@ struct zero_copy_parser::impl {
             }
         }
 
-        // Split into segments
-        segment_data.clear();
-        segment_data.reserve(config.segment_index_capacity);
-        segment_index.clear();
+        inline_count = 0;
+        extra_segments.clear();
+        large_index.clear();
 
         // HL7 uses \r as segment delimiter, but also handle \n and \r\n
         size_t seg_start = 0;
@@ -237,9 +270,17 @@ struct zero_copy_parser::impl {
             if (seg_end > seg_start) {
                 auto segment = data.substr(seg_start, seg_end - seg_start);
                 if (segment.size() >= 3) {
-                    std::string seg_id(segment.substr(0, 3));
-                    segment_index[seg_id].push_back(segment_data.size());
-                    segment_data.push_back(segment);
+                    const uint32_t pid = pack_seg_id(segment.substr(0, 3));
+                    if (inline_count < kInlineCapacity) {
+                        inline_segments[inline_count++] = segment_entry{pid, segment};
+                    } else {
+                        if (extra_segments.empty() &&
+                            config.segment_index_capacity > kInlineCapacity) {
+                            extra_segments.reserve(
+                                config.segment_index_capacity - kInlineCapacity);
+                        }
+                        extra_segments.push_back(segment_entry{pid, segment});
+                    }
                 }
             }
 
@@ -251,6 +292,13 @@ struct zero_copy_parser::impl {
             }
         }
 
+        const size_t total = total_segments();
+        if (total > kLargeIndexThreshold) {
+            for (size_t i = 0; i < total; ++i) {
+                large_index[entry_at(i).packed_id].push_back(i);
+            }
+        }
+
         parsed = true;
         auto end = std::chrono::steady_clock::now();
         parse_duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -259,28 +307,83 @@ struct zero_copy_parser::impl {
         return {};
     }
 
+    bool has_segment_id(std::string_view segment_id) const noexcept {
+        const uint32_t pid = pack_seg_id(segment_id);
+        if (pid == kInvalidPackedId) {
+            return false;
+        }
+        if (!large_index.empty()) {
+            return large_index.contains(pid);
+        }
+        for (size_t i = 0; i < inline_count; ++i) {
+            if (inline_segments[i].packed_id == pid) {
+                return true;
+            }
+        }
+        for (const auto& entry : extra_segments) {
+            if (entry.packed_id == pid) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::optional<segment_ref> get_segment(std::string_view segment_id) const {
-        auto it = segment_index.find(std::string(segment_id));
-        if (it == segment_index.end() || it->second.empty()) {
+        const uint32_t pid = pack_seg_id(segment_id);
+        if (pid == kInvalidPackedId) {
             return std::nullopt;
         }
-        return segment_ref(segment_data[it->second[0]], encoding);
+        if (!large_index.empty()) {
+            auto it = large_index.find(pid);
+            if (it == large_index.end() || it->second.empty()) {
+                return std::nullopt;
+            }
+            return segment_ref(entry_at(it->second[0]).data, encoding);
+        }
+        for (size_t i = 0; i < inline_count; ++i) {
+            if (inline_segments[i].packed_id == pid) {
+                return segment_ref(inline_segments[i].data, encoding);
+            }
+        }
+        for (const auto& entry : extra_segments) {
+            if (entry.packed_id == pid) {
+                return segment_ref(entry.data, encoding);
+            }
+        }
+        return std::nullopt;
     }
 
     std::optional<segment_ref> get_segment_by_index(size_t index) const {
-        if (index >= segment_data.size()) {
+        if (index >= total_segments()) {
             return std::nullopt;
         }
-        return segment_ref(segment_data[index], encoding);
+        return segment_ref(entry_at(index).data, encoding);
     }
 
     std::vector<segment_ref> get_segments(std::string_view segment_id) const {
         std::vector<segment_ref> result;
-        auto it = segment_index.find(std::string(segment_id));
-        if (it != segment_index.end()) {
-            result.reserve(it->second.size());
-            for (size_t idx : it->second) {
-                result.emplace_back(segment_data[idx], encoding);
+        const uint32_t pid = pack_seg_id(segment_id);
+        if (pid == kInvalidPackedId) {
+            return result;
+        }
+        if (!large_index.empty()) {
+            auto it = large_index.find(pid);
+            if (it != large_index.end()) {
+                result.reserve(it->second.size());
+                for (size_t idx : it->second) {
+                    result.emplace_back(entry_at(idx).data, encoding);
+                }
+            }
+            return result;
+        }
+        for (size_t i = 0; i < inline_count; ++i) {
+            if (inline_segments[i].packed_id == pid) {
+                result.emplace_back(inline_segments[i].data, encoding);
+            }
+        }
+        for (const auto& entry : extra_segments) {
+            if (entry.packed_id == pid) {
+                result.emplace_back(entry.data, encoding);
             }
         }
         return result;
@@ -336,12 +439,12 @@ std::vector<segment_ref> zero_copy_parser::segments(
 
 size_t zero_copy_parser::segment_count() const noexcept {
     if (!impl_) return 0;
-    return impl_->segment_data.size();
+    return impl_->total_segments();
 }
 
 bool zero_copy_parser::has_segment(std::string_view segment_id) const noexcept {
     if (!impl_) return false;
-    return impl_->segment_index.contains(std::string(segment_id));
+    return impl_->has_segment_id(segment_id);
 }
 
 field_ref zero_copy_parser::message_type() const {

@@ -831,6 +831,69 @@ bool test_mapping_struct_conversion() {
     return true;
 }
 
+bool test_in_memory_study_storage_indexed_mutations() {
+    in_memory_study_storage storage;
+
+    mapping::dicom_study s1;
+    s1.study_instance_uid = "1.2.3.100";
+    s1.patient_id = "PAT-100";
+    s1.accession_number = "ACC-100";
+    s1.status = "Available";
+    mapping::dicom_series ser1;
+    ser1.modality = "ct";
+    s1.series.push_back(ser1);
+
+    mapping::dicom_study s2;
+    s2.study_instance_uid = "1.2.3.200";
+    s2.patient_id = "PAT-100";
+    s2.accession_number = "ACC-200";
+    s2.status = "cancelled";
+    mapping::dicom_series ser2;
+    ser2.modality = "MR";
+    s2.series.push_back(ser2);
+
+    TEST_ASSERT(storage.store("id-1", s1), "store id-1");
+    TEST_ASSERT(storage.store("id-2", s2), "store id-2");
+
+    // Combined secondary index + case-insensitive status/modality + Patient/ prefix
+    auto combined = storage.search("Patient/PAT-100", "ACC-100", "available", "CT");
+    TEST_ASSERT(combined.size() == 1 && combined[0].study_instance_uid == "1.2.3.100",
+                "Indexed search with case-insensitive filters failed");
+
+    // Overwrite id-1 with updated UID, patient, accession
+    mapping::dicom_study s1_updated;
+    s1_updated.study_instance_uid = "1.2.3.101";
+    s1_updated.patient_id = "PAT-101";
+    s1_updated.accession_number = "ACC-101";
+    s1_updated.status = "available";
+    TEST_ASSERT(storage.store("id-1", s1_updated), "overwrite id-1");
+
+    TEST_ASSERT(!storage.get_by_uid("1.2.3.100").has_value(),
+                "Old UID index entry must be removed on overwrite");
+    TEST_ASSERT(storage.get_by_uid("1.2.3.101").has_value(),
+                "New UID index entry must exist after overwrite");
+    TEST_ASSERT(storage.search(std::nullopt, "ACC-100", std::nullopt, std::nullopt).empty(),
+                "Old accession index entry must be removed on overwrite");
+    TEST_ASSERT(storage.search("PAT-100", std::nullopt, std::nullopt, std::nullopt).size() == 1,
+                "Old patient bucket must preserve remaining study id-2");
+
+    // Remove id-2 and verify indexes cleaned cleanly
+    TEST_ASSERT(storage.remove("id-2"), "remove id-2");
+    TEST_ASSERT(!storage.get_by_uid("1.2.3.200").has_value(),
+                "Removed UID index entry must vanish");
+    TEST_ASSERT(storage.search("PAT-100", std::nullopt, std::nullopt, std::nullopt).empty(),
+                "Removed patient bucket must be empty");
+
+    // Clear removes remaining indexed entries
+    storage.clear();
+    TEST_ASSERT(!storage.get_by_uid("1.2.3.101").has_value(),
+                "clear must reset UID index");
+    TEST_ASSERT(storage.search(std::nullopt, "ACC-101", std::nullopt, std::nullopt).empty(),
+                "clear must reset accession index");
+
+    return true;
+}
+
 }  // namespace pacs::bridge::fhir::test
 
 // =============================================================================
@@ -870,6 +933,7 @@ int main() {
     RUN_TEST(test_in_memory_study_storage_basic);
     RUN_TEST(test_in_memory_study_storage_search);
     RUN_TEST(test_in_memory_study_storage_remove);
+    RUN_TEST(test_in_memory_study_storage_indexed_mutations);
 
     // Handler tests
     std::cout << std::endl << "--- Handler Tests ---" << std::endl;

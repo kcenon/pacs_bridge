@@ -8,11 +8,41 @@
 
 #include "pacs/bridge/integration/executor_adapter.h"
 
-#include <kcenon/thread/thread_pool.h>
+#include <kcenon/thread/core/job.h>
+#include <kcenon/thread/core/thread_pool.h>
+#include <kcenon/thread/core/thread_worker.h>
+#include <kcenon/thread/interfaces/thread_context.h>
 
+#include <algorithm>
 #include <exception>
+#include <type_traits>
 
 namespace pacs::bridge::integration {
+
+namespace {
+
+template <typename Fn>
+class inline_callable_job final : public kcenon::thread::job {
+public:
+    explicit inline_callable_job(Fn fn, const std::string& name = "job")
+        : kcenon::thread::job(name), fn_(std::move(fn)) {}
+
+    [[nodiscard]] auto do_work() -> kcenon::common::VoidResult override {
+        return fn_();
+    }
+
+private:
+    Fn fn_;
+};
+
+template <typename Fn>
+[[nodiscard]] auto make_adapter_job(Fn&& fn, const std::string& name)
+    -> std::unique_ptr<kcenon::thread::job> {
+    return std::make_unique<inline_callable_job<std::decay_t<Fn>>>(
+        std::forward<Fn>(fn), name);
+}
+
+}  // namespace
 
 // =============================================================================
 // thread_pool_executor_adapter Implementation
@@ -21,15 +51,34 @@ namespace pacs::bridge::integration {
 thread_pool_executor_adapter::thread_pool_executor_adapter(
     std::shared_ptr<kcenon::thread::thread_pool> pool)
     : pool_(std::move(pool))
-    , worker_count_(pool_ ? pool_->get_thread_count() : 0) {
+    , worker_count_(pool_ ? (pool_->get_active_worker_count() +
+                             pool_->get_idle_worker_count())
+                          : 0) {
     start_delay_thread();
 }
 
 thread_pool_executor_adapter::thread_pool_executor_adapter(std::size_t worker_count)
-    : pool_(std::make_shared<kcenon::thread::thread_pool>("executor_pool"))
-    , worker_count_(worker_count) {
-    // Start the thread pool with the specified worker count
-    pool_->start(worker_count);
+    : worker_count_(worker_count > 0 ? worker_count : 1) {
+    kcenon::thread::thread_context context;
+    pool_ = std::make_shared<kcenon::thread::thread_pool>("executor_pool", context);
+
+    std::vector<std::unique_ptr<kcenon::thread::thread_worker>> workers;
+    workers.reserve(worker_count_);
+    for (std::size_t i = 0; i < worker_count_; ++i) {
+        workers.push_back(
+            std::make_unique<kcenon::thread::thread_worker>(false, context));
+    }
+
+    auto enqueue_res = pool_->enqueue_batch(std::move(workers));
+    if (enqueue_res.is_err()) {
+        throw std::runtime_error("Failed to enqueue workers to thread pool");
+    }
+
+    auto start_res = pool_->start();
+    if (start_res.is_err()) {
+        throw std::runtime_error("Failed to start thread pool");
+    }
+
     start_delay_thread();
 }
 
@@ -101,20 +150,30 @@ kcenon::common::Result<std::future<void>> thread_pool_executor_adapter::execute(
 
     pending_count_.fetch_add(1, std::memory_order_release);
 
-    pool_->submit_task([this, shared_job, promise]() {
-        try {
-            auto result = shared_job->execute();
-            if (result.is_ok()) {
-                promise->set_value();
-            } else {
-                promise->set_exception(std::make_exception_ptr(
-                    std::runtime_error(result.error().message)));
+    auto job_obj = make_adapter_job(
+        [this, shared_job, promise]() -> kcenon::common::VoidResult {
+            try {
+                auto result = shared_job->execute();
+                if (result.is_ok()) {
+                    promise->set_value();
+                } else {
+                    promise->set_exception(std::make_exception_ptr(
+                        std::runtime_error(result.error().message)));
+                }
+            } catch (...) {
+                promise->set_exception(std::current_exception());
             }
-        } catch (...) {
-            promise->set_exception(std::current_exception());
-        }
+            pending_count_.fetch_sub(1, std::memory_order_release);
+            return kcenon::common::ok();
+        },
+        "executor_task");
+
+    auto enqueue_res = pool_->enqueue(std::move(job_obj));
+    if (enqueue_res.is_err()) {
         pending_count_.fetch_sub(1, std::memory_order_release);
-    });
+        return kcenon::common::Result<std::future<void>>(
+            kcenon::common::error_info{-3, "Failed to enqueue job", "executor"});
+    }
 
     return kcenon::common::Result<std::future<void>>(std::move(future));
 }
@@ -143,20 +202,31 @@ kcenon::common::Result<std::future<void>> thread_pool_executor_adapter::execute_
         delayed_tasks_.push(delayed_task{
             std::chrono::steady_clock::now() + delay,
             [this, shared_job, promise]() {
-                pool_->submit_task([this, shared_job, promise]() {
-                    try {
-                        auto result = shared_job->execute();
-                        if (result.is_ok()) {
-                            promise->set_value();
-                        } else {
-                            promise->set_exception(std::make_exception_ptr(
-                                std::runtime_error(result.error().message)));
+                auto job_obj = make_adapter_job(
+                    [this, shared_job, promise]() -> kcenon::common::VoidResult {
+                        try {
+                            auto result = shared_job->execute();
+                            if (result.is_ok()) {
+                                promise->set_value();
+                            } else {
+                                promise->set_exception(std::make_exception_ptr(
+                                    std::runtime_error(result.error().message)));
+                            }
+                        } catch (...) {
+                            promise->set_exception(std::current_exception());
                         }
-                    } catch (...) {
-                        promise->set_exception(std::current_exception());
+                        pending_count_.fetch_sub(1, std::memory_order_release);
+                        return kcenon::common::ok();
+                    },
+                    "delayed_executor_task");
+                if (pool_) {
+                    auto enqueue_res = pool_->enqueue(std::move(job_obj));
+                    if (enqueue_res.is_err()) {
+                        pending_count_.fetch_sub(1, std::memory_order_release);
                     }
+                } else {
                     pending_count_.fetch_sub(1, std::memory_order_release);
-                });
+                }
             }});
     }
     delay_cv_.notify_one();
@@ -188,8 +258,8 @@ void thread_pool_executor_adapter::shutdown(bool wait_for_completion) {
         delay_thread_.join();
     }
 
-    if (pool_ && wait_for_completion) {
-        pool_->stop(true);
+    if (pool_) {
+        (void)pool_->stop(!wait_for_completion);
     }
 }
 

@@ -12,9 +12,11 @@
 #include "pacs/bridge/protocol/hl7/hl7_builder.h"
 #include "pacs/bridge/protocol/hl7/hl7_parser.h"
 
+#include <atomic>
 #include <cassert>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace pacs::bridge::router::test {
@@ -888,6 +890,132 @@ bool test_route_builder_multiple_handlers() {
     return true;
 }
 
+bool test_router_reentrant_handler_mutation_no_deadlock() {
+    message_router router;
+    std::atomic<int> calls{0};
+
+    router.register_handler("reentrant", [&](const hl7::hl7_message&) {
+        calls.fetch_add(1, std::memory_order_relaxed);
+        // Must not deadlock: handler runs without router lock held
+        router.unregister_handler("reentrant");
+        (void)router.has_handler("secondary");
+        return handler_result::ok();
+    });
+    router.register_handler("secondary", [&](const hl7::hl7_message&) {
+        return handler_result::ok();
+    });
+
+    auto r = route_builder::create("r_reentrant")
+                 .match_type("ADT")
+                 .handler("reentrant")
+                 .filter([&](const hl7::hl7_message&) {
+                     // Reentrant read under shared_mutex during filter must not deadlock
+                     return router.has_handler("secondary");
+                 })
+                 .build();
+    TEST_ASSERT(router.add_route(r).has_value(), "Add reentrant route failed");
+
+    hl7::hl7_parser parser;
+    auto msg = parser.parse(SAMPLE_ADT_A01);
+    TEST_ASSERT(msg.is_ok(), "Parse should succeed");
+
+    auto res = router.route(msg.value());
+    TEST_ASSERT(res.has_value() && res->success, "Route execution should succeed");
+    TEST_ASSERT(calls.load() == 1, "Reentrant handler called once");
+    TEST_ASSERT(!router.has_handler("reentrant"),
+                "Handler should have been unregistered cleanly");
+
+    return true;
+}
+
+bool test_router_precompiled_regex_all_fields() {
+    message_router router;
+    int matched = 0;
+    router.register_handler("h_rx", [&](const hl7::hl7_message&) {
+        ++matched;
+        return handler_result::ok();
+    });
+
+    route bad;
+    bad.id = "bad_rx";
+    bad.pattern.use_regex = true;
+    bad.pattern.sending_application = "[unclosed";
+    bad.handler_ids = {"h_rx"};
+    auto bad_res = router.add_route(bad);
+    TEST_ASSERT(!bad_res.has_value() &&
+                    bad_res.error() == router_error::invalid_pattern,
+                "Invalid regex in sending_application must be rejected");
+
+    auto good = route_builder::create("good_rx")
+                    .match_type("^ADT$")
+                    .match_trigger("^A0[18]$")
+                    .match_sender("^HIS$", "^HOSP.*")
+                    .match_receiver("^PACS$", "^RAD.*")
+                    .use_regex(true)
+                    .handler("h_rx")
+                    .build();
+    TEST_ASSERT(router.add_route(good).has_value(),
+                "Precompiled regex route should be accepted");
+
+    hl7::hl7_parser parser;
+    auto msg = parser.parse(SAMPLE_ADT_A01);
+    TEST_ASSERT(msg.is_ok(), "Parse should succeed");
+    auto res = router.route(msg.value());
+    TEST_ASSERT(res.has_value() && matched == 1,
+                "Precompiled regex route should match sample ADT A01");
+
+    return true;
+}
+
+bool test_router_concurrent_dispatch_and_stats() {
+    message_router router;
+    std::atomic<int> invoked{0};
+    router.register_handler("h_conc", [&](const hl7::hl7_message&) {
+        invoked.fetch_add(1, std::memory_order_relaxed);
+        return handler_result::ok();
+    });
+
+    auto r = route_builder::create("r_conc")
+                 .match_type("ADT")
+                 .handler("h_conc")
+                 .build();
+    TEST_ASSERT(router.add_route(r).has_value(), "Add concurrent route failed");
+
+    hl7::hl7_parser parser;
+    auto msg = parser.parse(SAMPLE_ADT_A01);
+    TEST_ASSERT(msg.is_ok(), "Parse should succeed");
+
+    constexpr int kThreads = 4;
+    constexpr int kIters = 500;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&]() {
+            for (int i = 0; i < kIters; ++i) {
+                auto res = router.route(msg.value());
+                if (!res.has_value() || !res->success) {
+                    invoked.fetch_sub(1000000, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    TEST_ASSERT(invoked.load() == kThreads * kIters,
+                "All concurrent route dispatches should succeed");
+    auto stats = router.get_statistics();
+    TEST_ASSERT(stats.total_messages == static_cast<size_t>(kThreads * kIters),
+                "Atomic total_messages count mismatch");
+    TEST_ASSERT(stats.matched_messages == static_cast<size_t>(kThreads * kIters),
+                "Atomic matched_messages count mismatch");
+    TEST_ASSERT(stats.route_matches["r_conc"] ==
+                    static_cast<size_t>(kThreads * kIters),
+                "Per-route atomic match counter mismatch");
+
+    return true;
+}
+
 // =============================================================================
 // Main Test Runner
 // =============================================================================
@@ -950,6 +1078,11 @@ int run_all_tests() {
     RUN_TEST(test_route_builder_options);
     RUN_TEST(test_route_builder_filter);
     RUN_TEST(test_route_builder_multiple_handlers);
+
+    std::cout << "\n=== Concurrency & Regex Regression Tests ===" << std::endl;
+    RUN_TEST(test_router_reentrant_handler_mutation_no_deadlock);
+    RUN_TEST(test_router_precompiled_regex_all_fields);
+    RUN_TEST(test_router_concurrent_dispatch_and_stats);
 
     std::cout << "\n=== Test Summary ===" << std::endl;
     std::cout << "Passed: " << passed << std::endl;

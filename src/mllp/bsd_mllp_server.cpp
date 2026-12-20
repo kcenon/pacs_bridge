@@ -83,18 +83,42 @@ bsd_mllp_session::bsd_mllp_session(socket_t sock, uint64_t session_id,
     : socket_(sock),
       session_id_(session_id),
       remote_addr_(std::move(remote_addr)),
-      remote_port_(remote_port) {
-    stats_.connected_at = std::chrono::system_clock::now();
-    stats_.last_activity = stats_.connected_at;
-}
+      remote_port_(remote_port),
+      connected_at_(std::chrono::system_clock::now()),
+      last_activity_ns_(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              connected_at_.time_since_epoch())
+              .count()) {}
 
-bsd_mllp_session::~bsd_mllp_session() { close(); }
+bsd_mllp_session::~bsd_mllp_session() {
+    close();
+    if (socket_ != INVALID_SOCKET_VALUE) {
+        close_socket(socket_);
+        socket_ = INVALID_SOCKET_VALUE;
+    }
+}
 
 std::expected<std::vector<uint8_t>, network_error>
 bsd_mllp_session::receive(size_t max_bytes,
                           std::chrono::milliseconds timeout) {
-    if (!is_open_) {
+    std::vector<uint8_t> buffer(max_bytes);
+    auto result = receive_into(buffer, timeout);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    buffer.resize(*result);
+    return buffer;
+}
+
+std::expected<size_t, network_error>
+bsd_mllp_session::receive_into(std::span<uint8_t> buffer,
+                               std::chrono::milliseconds timeout) {
+    if (!is_open_.load(std::memory_order_acquire)) {
         return std::unexpected(network_error::connection_closed);
+    }
+
+    if (buffer.empty()) {
+        return size_t{0};
     }
 
     // Wait for data to be available
@@ -108,15 +132,13 @@ bsd_mllp_session::receive(size_t max_bytes,
         return std::unexpected(network_error::timeout);
     }
 
-    // Receive data
-    std::vector<uint8_t> buffer(max_bytes);
-
+    // Receive data directly into caller buffer
 #ifdef _WIN32
     int bytes_received =
         ::recv(socket_, reinterpret_cast<char*>(buffer.data()),
-               static_cast<int>(max_bytes), 0);
+               static_cast<int>(buffer.size()), 0);
 #else
-    ssize_t bytes_received = ::recv(socket_, buffer.data(), max_bytes, 0);
+    ssize_t bytes_received = ::recv(socket_, buffer.data(), buffer.size(), 0);
 #endif
 
     if (bytes_received < 0) {
@@ -124,25 +146,24 @@ bsd_mllp_session::receive(size_t max_bytes,
         if (is_would_block_error(error)) {
             return std::unexpected(network_error::would_block);
         }
-        is_open_ = false;
+        is_open_.store(false, std::memory_order_release);
         return std::unexpected(network_error::socket_error);
     }
 
     if (bytes_received == 0) {
         // Connection closed by peer
-        is_open_ = false;
+        is_open_.store(false, std::memory_order_release);
         return std::unexpected(network_error::connection_closed);
     }
 
-    // Update statistics
-    {
-        std::lock_guard lock(stats_mutex_);
-        stats_.bytes_received += static_cast<size_t>(bytes_received);
-        stats_.last_activity = std::chrono::system_clock::now();
-    }
+    const auto count = static_cast<size_t>(bytes_received);
+    bytes_received_.fetch_add(count, std::memory_order_relaxed);
+    auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    last_activity_ns_.store(now_ns, std::memory_order_relaxed);
 
-    buffer.resize(static_cast<size_t>(bytes_received));
-    return buffer;
+    return count;
 }
 
 std::expected<size_t, network_error>
@@ -189,36 +210,46 @@ bsd_mllp_session::send(std::span<const uint8_t> data) {
         remaining -= static_cast<size_t>(sent);
     }
 
-    // Update statistics
-    {
-        std::lock_guard lock(stats_mutex_);
-        stats_.bytes_sent += total_sent;
-        stats_.last_activity = std::chrono::system_clock::now();
-    }
+    bytes_sent_.fetch_add(total_sent, std::memory_order_relaxed);
+    auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    last_activity_ns_.store(now_ns, std::memory_order_relaxed);
 
     return total_sent;
 }
 
 void bsd_mllp_session::close() {
-    if (is_open_.exchange(false)) {
-        // Use shutdown() to immediately wake up any blocked poll()/recv()
-        // calls on this socket from other threads. This is necessary because
-        // close() alone may not immediately unblock poll() on some systems.
+    if (is_open_.exchange(false, std::memory_order_acq_rel)) {
+        // Shutdown socket only to wake blocked poll()/recv() safely without
+        // racing file descriptor closure against an active session thread.
+        // Actual close_socket() runs in ~bsd_mllp_session().
+        if (socket_ != INVALID_SOCKET_VALUE) {
 #ifdef _WIN32
-        shutdown(socket_, SD_BOTH);
+            shutdown(socket_, SD_BOTH);
 #else
-        shutdown(socket_, SHUT_RDWR);
+            shutdown(socket_, SHUT_RDWR);
 #endif
-        close_socket(socket_);
-        socket_ = INVALID_SOCKET_VALUE;
+        }
     }
 }
 
-bool bsd_mllp_session::is_open() const noexcept { return is_open_; }
+bool bsd_mllp_session::is_open() const noexcept {
+    return is_open_.load(std::memory_order_acquire);
+}
 
 session_stats bsd_mllp_session::get_stats() const noexcept {
-    std::lock_guard lock(stats_mutex_);
-    return stats_;
+    session_stats s;
+    s.bytes_received = bytes_received_.load(std::memory_order_relaxed);
+    s.bytes_sent = bytes_sent_.load(std::memory_order_relaxed);
+    s.messages_received = messages_received_.load(std::memory_order_relaxed);
+    s.messages_sent = messages_sent_.load(std::memory_order_relaxed);
+    s.connected_at = connected_at_;
+    s.last_activity = std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_relaxed))));
+    return s;
 }
 
 std::string bsd_mllp_session::remote_address() const noexcept {
@@ -362,14 +393,22 @@ void bsd_mllp_server::stop(bool wait_for_connections) {
         stop_requested_ = true;
     }
 
-    // Close server socket to unblock accept
-    close_socket(server_socket_);
-    server_socket_ = INVALID_SOCKET_VALUE;
+    // Shutdown server socket and join accept thread before closing the fd
+    if (server_socket_ != INVALID_SOCKET_VALUE) {
+#ifdef _WIN32
+        shutdown(server_socket_, SD_BOTH);
+#else
+        shutdown(server_socket_, SHUT_RDWR);
+#endif
+    }
 
     // Wait for accept thread
     if (accept_thread_.joinable()) {
         accept_thread_.join();
     }
+
+    close_socket(server_socket_);
+    server_socket_ = INVALID_SOCKET_VALUE;
 
     // Note: Session lifecycle is managed by mllp_server::impl, not by this
     // adapter. The adapter only handles accept() and creates sessions.
@@ -551,7 +590,7 @@ void bsd_mllp_server::accept_loop() {
 
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = 100000;  // 100ms
+        tv.tv_usec = 25000;  // 25ms
 
         int poll_result = select(0, &read_fds, nullptr, nullptr, &tv);
 #else
@@ -560,7 +599,7 @@ void bsd_mllp_server::accept_loop() {
         pfd.events = POLLIN;
         pfd.revents = 0;
 
-        int poll_result = poll(&pfd, 1, 100);  // 100ms timeout
+        int poll_result = poll(&pfd, 1, 25);  // 25ms timeout
 #endif
 
         if (stop_requested_) {
