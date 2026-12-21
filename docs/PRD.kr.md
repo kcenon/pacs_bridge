@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-032"
+doc_title: "제품 요구사항 정의서 - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # 제품 요구사항 정의서 - PACS Bridge
 
 > **버전:** 0.2.0.0
@@ -31,14 +41,14 @@
 PACS Bridge (HIS/RIS 통합 게이트웨이)
 
 ### 제품 설명
-PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을 PACS(의료영상저장전송시스템)와 연결하는 C++20 기반 통합 게이트웨이입니다. HL7 v2.x/FHIR 메시징 프로토콜과 DICOM 서비스 간의 변환을 수행하여 영상의학과의 원활한 워크플로우 통합을 지원합니다.
+PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을 PACS(의료영상저장전송시스템)와 연결하는 **C++23** 기반 통합 게이트웨이입니다. HL7 v2.x/FHIR R4 메시징 프로토콜과 DICOM 서비스 간의 변환을 수행하여 영상의학과의 원활한 워크플로우 통합을 지원합니다.
 
 ### 핵심 차별점
 - **듀얼 프로토콜 지원**: HL7 v2.x (레거시)와 FHIR R4 (최신) 게이트웨이 동시 지원
 - **pacs_system 완전 통합**: pacs_system MWL/MPPS 서비스와 네이티브 연동
 - **IHE SWF 준수**: IHE Scheduled Workflow 통합 프로파일 준수
 - **프로덕션 품질**: 검증된 kcenon 에코시스템 인프라 기반
-- **외부 의존성 제로**: 에코시스템 컴포넌트만 사용하는 순수 C++20 구현
+- **독립형 기본 빌드**: 외부 의존성 없는 C++23 독립형(`BRIDGE_STANDALONE_BUILD=ON`) 및 선택적 에코시스템 통합 지원
 
 ---
 
@@ -159,8 +169,15 @@ PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을
 | FR-2.2.1 | Patient 리소스 지원 | 권장 | 3 |
 | FR-2.2.2 | ServiceRequest (영상 오더) 지원 | 권장 | 3 |
 | FR-2.2.3 | ImagingStudy 리소스 지원 | 권장 | 3 |
-| FR-2.2.4 | DiagnosticReport 리소스 지원 | 권장 | 3 |
-| FR-2.2.5 | Task (워크리스트 항목) 지원 | 선택 | 4 |
+| FR-2.2.4 | DiagnosticReport 리소스 지원 (EMR 아웃바운드 생성) | 권장 | 3 |
+| FR-2.2.5 | Subscription 리소스 CRUD 및 검색 지원 | 권장 | 3-4 |
+
+#### FR-2.3: 구독 (Subscriptions)
+| ID | 요구사항 | 우선순위 | 단계 |
+|----|----------|----------|------|
+| FR-2.3.1 | REST-hook 구독 지원 | 선택 | 4 |
+| FR-2.3.2 | 검사 가용성 알림 | 선택 | 4 |
+| FR-2.3.3 | 리포트 완료 알림 | 선택 | 4 |
 
 ---
 
@@ -271,6 +288,11 @@ PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을
 
 ## 시스템 아키텍처 요구사항
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/system-context-dark.svg">
+  <img src="assets/diagrams/system-context.svg" alt="PACS Bridge 시스템 컨텍스트 및 통합 경계">
+</picture>
+
 ### SAR-1: 컴포넌트 아키텍처
 
 ```
@@ -361,7 +383,18 @@ PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을
 | SIU | S12-S15 | 인바운드 | 권장 |
 | ACK | * | 양방향 | 필수 |
 
-### PCR-2: IHE 통합 프로파일 적합성
+### PCR-2: FHIR R4 적합성
+
+#### 지원 리소스
+| 리소스 | 작업 | 우선순위 |
+|--------|------|----------|
+| Patient | Read, Search | 권장 |
+| ServiceRequest | Read, Search, Create, Update | 권장 |
+| ImagingStudy | Read, Search | 권장 |
+| DiagnosticReport | 아웃바운드 생성 및 POST (EMR 클라이언트) | 권장 |
+| Subscription | Read, Search, Create, Update, Delete | 권장 |
+
+### PCR-3: IHE 통합 프로파일 적합성
 
 #### Scheduled Workflow (SWF) 트랜잭션
 | 트랜잭션 | 액터 역할 | 우선순위 |
@@ -490,7 +523,7 @@ PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을
 
 ### Phase 3: FHIR 게이트웨이 및 리포팅 (11-16주)
 
-> **상태: 핵심 구현 완료** — FHIR REST 서버, Patient, ServiceRequest, ImagingStudy 리소스가 구현(14개 소스 파일, ~6,800 LOC)되고 검증(9개 테스트 파일, 4개 SRS 요구사항 충족) 완료. 빌드 플래그 `BRIDGE_BUILD_FHIR`은 FHIR 모듈의 선택적 에코시스템 의존성으로 인해 기본값 `OFF`로 유지되며, FHIR 게이트웨이를 포함하려면 `ON`으로 설정합니다.
+> **상태: 구현 완료** — FHIR REST 서버, `Patient`(조회/검색), `ServiceRequest`(조회/검색/생성/수정), `ImagingStudy`(조회/검색), `Subscription`(CRUD/검색) 핸들러가 구현 및 검증되었습니다. 빌드 플래그 `BRIDGE_BUILD_FHIR`은 기본값 `OFF`로 유지되며, FHIR 게이트웨이를 포함하려면 `ON`으로 설정합니다.
 
 **목표**: FHIR R4 지원 및 리포트 통합 추가
 
@@ -522,7 +555,7 @@ PACS Bridge는 병원정보시스템(HIS)과 영상의학정보시스템(RIS)을
 
 ### Phase 5: EMR 통합 (확장 — v0.2.0 추가)
 
-> **상태: 진행 중** — 클라이언트 프레임워크 구현(~3,660 LOC) 완료. FHIR HTTP 클라이언트, 번들 작업, 환자 조회, 범용 EMR 어댑터 포함. 종단간 EMR 통합 및 SRS 요구사항 커버리지는 진행 중.
+> **상태: 완료** — EMR 통합 클라이언트 프레임워크(FHIR HTTP 클라이언트, 번들 작업, 환자 조회, 결과 포스팅, 범용 EMR 어댑터)가 구현되었으며 `FR-6` 및 `SRS-EMR-001..007`로 문서화·검증되었습니다.
 
 > **참고:** 이 단계는 구현 과정에서 발견된 EMR 통합 요구사항을 반영하기 위해 초기 계획 이후 추가되었습니다.
 

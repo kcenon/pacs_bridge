@@ -1,3 +1,17 @@
+---
+doc_id: "PBR-ARCH-001"
+doc_title: "Performance Benchmark Report (Archived)"
+doc_version: "0.2.0"
+doc_date: "2026-12-21"
+doc_status: "Deprecated"
+project: "pacs_bridge"
+category: "ARCH"
+---
+
+> [!WARNING]
+> **Deprecated Archive**: This document is retained for historical reference only (Issue #287, Phase 5 standalone Apple M1 validation).
+> See the current benchmark baseline in [BASELINE.md](../performance/BASELINE.md) and the unified benchmark summary in [BENCHMARKS.md](../BENCHMARKS.md).
+
 # Performance Benchmark Report
 
 > **Issue**: [#287](https://github.com/kcenon/pacs_bridge/issues/287) - Phase 5 Comprehensive Testing and Validation

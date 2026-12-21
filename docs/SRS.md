@@ -1,8 +1,18 @@
+---
+doc_id: "PBR-GUID-043"
+doc_title: "Software Requirements Specification - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Software Requirements Specification - PACS Bridge
 
-> **Version:** 0.2.1.0
+> **Version:** 0.2.0.0
 > **Last Updated:** 2026-02-08
-> **Language:** **English** | [한국어](SRS_KO.md)
+> **Language:** **English** | [한국어](SRS.kr.md)
 > **Standard:** IEEE 830-1998 based
 
 ---
@@ -95,6 +105,11 @@ This document is organized as follows:
 
 ## 2. Overall Description
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/system-context-dark.svg">
+  <img src="assets/diagrams/system-context.svg" alt="PACS Bridge system context and healthcare integration actors">
+</picture>
+
 ### 2.1 Product Perspective
 
 ```
@@ -181,8 +196,8 @@ This document is organized as follows:
 | Constraint | Description |
 |------------|-------------|
 | **C1** | Must use pacs_system for DICOM services |
-| **C2** | Must use kcenon ecosystem components |
-| **C3** | Cross-platform compatibility required |
+| **C2** | Supports standalone (`BRIDGE_STANDALONE_BUILD=ON`) and `kcenon` ecosystem builds |
+| **C3** | **C++23** standard (`std::expected`) and cross-platform compatibility required |
 | **C4** | HL7 v2.3 to v2.5.1 compatibility required |
 | **C5** | IHE SWF profile conformance required |
 | **C6** | Apache-2.0 WITH LLVM-exception license compatibility |
@@ -1495,7 +1510,7 @@ Tracker Errors (-1120 to -1124):
 
 ---
 
-*Document Version: 0.2.1.0*
+*Document Version: 0.2.0.0*
 *Created: 2025-12-07*
 *Updated: 2026-02-08*
 *Author: kcenon@naver.com*

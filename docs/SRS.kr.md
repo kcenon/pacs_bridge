@@ -1,6 +1,16 @@
+---
+doc_id: "PBR-GUID-042"
+doc_title: "소프트웨어 요구사항 명세서 - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # 소프트웨어 요구사항 명세서 - PACS Bridge
 
-> **버전:** 0.2.1.0
+> **버전:** 0.2.0.0
 > **최종 수정일:** 2026-02-08
 > **언어:** [English](SRS.md) | **한국어**
 > **표준:** IEEE 830-1998 기반
@@ -14,8 +24,8 @@
 | **문서 ID** | BRIDGE-SRS-001 |
 | **프로젝트** | PACS Bridge |
 | **작성자** | kcenon@naver.com |
-| **상태** | 초안 |
-| **관련 문서** | [PRD](PRD_KO.md), [참조 자료](reference_materials/README.md) |
+| **상태** | 활성 (Active) |
+| **관련 문서** | [PRD](PRD.kr.md), [참조 자료](reference_materials/README.md) |
 
 ---
 
@@ -94,6 +104,11 @@ PACS Bridge는 다음 기능을 제공하는 의료 통합 게이트웨이입니
 ---
 
 ## 2. 전체 설명
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/system-context-dark.svg">
+  <img src="assets/diagrams/system-context.svg" alt="HIS/RIS, EMR/EHR, DICOM 모달리티 및 pacs_system 간 PACS Bridge 시스템 컨텍스트">
+</picture>
 
 ### 2.1 제품 관점
 
@@ -181,8 +196,8 @@ PACS Bridge는 다음 기능을 제공하는 의료 통합 게이트웨이입니
 | 제약사항 | 설명 |
 |------------|-------------|
 | **C1** | DICOM 서비스에 pacs_system 사용 필수 |
-| **C2** | kcenon 생태계 컴포넌트 사용 필수 |
-| **C3** | 크로스 플랫폼 호환성 필수 |
+| **C2** | 독립형(`BRIDGE_STANDALONE_BUILD=ON`) 및 `kcenon` 생태계 통합 빌드 지원 |
+| **C3** | **C++23** 표준(`std::expected`) 및 크로스 플랫폼 호환성 필수 |
 | **C4** | HL7 v2.3 ~ v2.5.1 호환성 필수 |
 | **C5** | IHE SWF 프로파일 적합성 필수 |
 | **C6** | Apache-2.0 WITH LLVM-exception 라이선스 호환성 |
@@ -1488,7 +1503,7 @@ Encounter 오류 (-1080 ~ -1099):
 
 ---
 
-*문서 버전: 0.2.1.0*
+*문서 버전: 0.2.0.0*
 *작성일: 2025-12-07*
 *수정일: 2026-02-08*
 *작성자: kcenon@naver.com*

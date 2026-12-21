@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'README.md'
+      - 'README.kr.md'
+      - 'CLAUDE.md'
       - 'docs/**'
       - 'scripts/readme_lint.py'
       - 'scripts/tests/test_readme_lint.py'
@@ -31,4 +33,4 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_readme_lint.py'
 
       - name: Lint README
-        run: python3 scripts/readme_lint.py README.md
+        run: python3 scripts/readme_lint.py README.md README.kr.md

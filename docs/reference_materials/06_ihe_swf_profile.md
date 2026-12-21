@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-058"
+doc_title: "IHE Scheduled Workflow (SWF) Integration Profile"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # IHE Scheduled Workflow (SWF) Integration Profile
 
 ## Overview

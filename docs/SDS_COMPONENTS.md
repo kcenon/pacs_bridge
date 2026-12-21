@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-037"
+doc_title: "SDS - Component Designs"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # SDS - Component Designs
 
 > **Version:** 0.2.0.0
@@ -23,10 +33,17 @@
   - [10.3 Security Hardening Components](#103-security-hardening-components)
   - [10.4 Security Pipeline Integration](#104-security-pipeline-integration)
 - [11. Testing Module](#11-testing-module)
+- [12. Performance Module](#12-performance-module)
+- [13. Bridge Server Module](#13-bridge-server-module)
 
 ---
 
 ## 1. HL7 Gateway Module
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/component-architecture-dark.svg">
+  <img src="assets/diagrams/component-architecture.svg" alt="PACS Bridge component and namespace architecture">
+</picture>
 
 ### 1.1 Module Overview
 
@@ -1475,18 +1492,17 @@ public:
     // ═══════════════════════════════════════════════════════════════════
 
     /**
-     * @brief Register resource handler
-     * @tparam T Resource type (Patient, ServiceRequest, etc.)
-     * @param handler Handler instance
+     * @brief Register non-templated polymorphic resource handler
+     * @param handler Shared handler instance (replaces existing handler if present)
+     * @return true if registered successfully
      */
-    template<typename T>
-    void register_handler(std::shared_ptr<resource_handler<T>> handler);
+    bool register_handler(std::shared_ptr<resource_handler> handler);
 
     // ═══════════════════════════════════════════════════════════════════
     // Lifecycle
     // ═══════════════════════════════════════════════════════════════════
 
-    [[nodiscard]] Result<void> start();
+    [[nodiscard]] VoidResult start();
     void stop();
     [[nodiscard]] bool is_running() const noexcept;
 
@@ -1495,44 +1511,44 @@ private:
     std::unique_ptr<impl> pimpl_;
 };
 
+template <typename T>
+using resource_result = std::variant<T, operation_outcome>;
+
 /**
- * @brief Resource handler interface
+ * @brief Non-templated base class for FHIR R4 resource handlers
  */
-template<typename T>
 class resource_handler {
 public:
     virtual ~resource_handler() = default;
 
-    /**
-     * @brief Read resource by ID
-     */
-    [[nodiscard]] virtual Result<T> read(const std::string& id) = 0;
+    [[nodiscard]] virtual resource_type handled_type() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view type_name() const noexcept = 0;
 
-    /**
-     * @brief Search resources
-     * @param params Search parameters
-     * @return Bundle of matching resources
-     */
-    [[nodiscard]] virtual Result<std::vector<T>> search(
-        const std::map<std::string, std::string>& params) = 0;
+    [[nodiscard]] virtual resource_result<std::unique_ptr<fhir_resource>> read(
+        const std::string& id);
 
-    /**
-     * @brief Create new resource
-     */
-    [[nodiscard]] virtual Result<T> create(const T& resource) = 0;
+    [[nodiscard]] virtual resource_result<std::unique_ptr<fhir_resource>> vread(
+        const std::string& id, const std::string& version_id);
 
-    /**
-     * @brief Update existing resource
-     */
-    [[nodiscard]] virtual Result<T> update(
-        const std::string& id,
-        const T& resource) = 0;
+    [[nodiscard]] virtual resource_result<std::unique_ptr<fhir_resource>> create(
+        std::unique_ptr<fhir_resource> resource);
 
-    /**
-     * @brief Delete resource
-     */
-    [[nodiscard]] virtual Result<void> delete_resource(
-        const std::string& id) = 0;
+    [[nodiscard]] virtual resource_result<std::unique_ptr<fhir_resource>> update(
+        const std::string& id, std::unique_ptr<fhir_resource> resource);
+
+    [[nodiscard]] virtual resource_result<std::monostate> delete_resource(
+        const std::string& id);
+
+    [[nodiscard]] virtual resource_result<search_result> search(
+        const std::map<std::string, std::string>& params,
+        const pagination_params& pagination);
+
+    [[nodiscard]] virtual std::map<std::string, std::string>
+        supported_search_params() const;
+    [[nodiscard]] virtual bool supports_interaction(
+        interaction_type type) const noexcept;
+    [[nodiscard]] virtual std::vector<interaction_type>
+        supported_interactions() const;
 };
 
 } // namespace pacs::bridge::fhir
@@ -1643,21 +1659,24 @@ public:
 };
 
 /**
- * @brief FHIR DiagnosticReport resource
+ * @brief FHIR Subscription resource for event notifications
  */
-class diagnostic_report_resource : public fhir_resource {
+class subscription_resource : public fhir_resource {
 public:
-    std::string status; // registered, partial, preliminary, final
-    std::string patient_reference;
-    std::string study_reference;
-    std::string conclusion;
-    std::string issued;
+    subscription_status status = subscription_status::requested;
+    std::string criteria;
+    std::string reason;
+    subscription_channel channel;
+    std::optional<std::string> end;
+    std::optional<std::string> error;
 
     [[nodiscard]] std::string to_json() const override;
 };
 
 } // namespace pacs::bridge::fhir
 ```
+
+> **Note:** `fhir_server` registers handlers for `Patient`, `ServiceRequest`, `ImagingStudy`, and `Subscription`. `diagnostic_report_resource` is produced outbound via `emr::diagnostic_report_builder` and posted by `emr::fhir_result_poster`.
 
 ### DES-FHIR-003: patient_resource_handler
 
@@ -1830,6 +1849,72 @@ public:
  */
 class in_memory_mwl_storage : public mwl_storage {
     // Thread-safe implementation using std::shared_mutex
+};
+
+} // namespace pacs::bridge::fhir
+```
+
+### DES-FHIR-005: imaging_study_handler
+
+**Traces to:** FR-2.2.3, SRS-FHIR-004
+
+```cpp
+namespace pacs::bridge::fhir {
+
+/**
+ * @brief Handler for FHIR ImagingStudy resource operations (read and search)
+ *
+ * Supported search parameters: _id, patient, identifier, status
+ */
+class imaging_study_handler : public resource_handler {
+public:
+    imaging_study_handler(
+        std::shared_ptr<mapping::fhir_dicom_mapper> mapper,
+        std::shared_ptr<study_storage> storage);
+
+    [[nodiscard]] resource_result<std::unique_ptr<fhir_resource>> read(
+        const std::string& id) override;
+
+    [[nodiscard]] resource_result<search_result> search(
+        const std::map<std::string, std::string>& params,
+        const pagination_params& pagination) override;
+
+    [[nodiscard]] std::map<std::string, std::string>
+        supported_search_params() const override;
+};
+
+} // namespace pacs::bridge::fhir
+```
+
+### DES-FHIR-006: subscription_handler & subscription_manager
+
+**Traces to:** FR-2.2.5, FR-2.3.1, FR-2.3.2, FR-2.3.3
+
+```cpp
+namespace pacs::bridge::fhir {
+
+/**
+ * @brief Handler for FHIR Subscription resource CRUD and search operations
+ *
+ * Supported search parameters: _id, status, criteria
+ */
+class subscription_handler : public resource_handler {
+public:
+    explicit subscription_handler(
+        std::shared_ptr<subscription_manager> manager);
+
+    [[nodiscard]] resource_result<std::unique_ptr<fhir_resource>> read(
+        const std::string& id) override;
+    [[nodiscard]] resource_result<std::unique_ptr<fhir_resource>> create(
+        std::unique_ptr<fhir_resource> resource) override;
+    [[nodiscard]] resource_result<std::unique_ptr<fhir_resource>> update(
+        const std::string& id,
+        std::unique_ptr<fhir_resource> resource) override;
+    [[nodiscard]] resource_result<std::monostate> delete_resource(
+        const std::string& id) override;
+    [[nodiscard]] resource_result<search_result> search(
+        const std::map<std::string, std::string>& params,
+        const pagination_params& pagination) override;
 };
 
 } // namespace pacs::bridge::fhir

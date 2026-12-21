@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-057"
+doc_title: "FHIR R4 Radiology Resources"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # FHIR R4 Radiology Resources
 
 ## Overview
@@ -408,6 +418,9 @@ DiagnosticReport contains the radiology report.
 ---
 
 ## 5. Task Resource (Worklist Management)
+
+> [!NOTE]
+> This section describes the general HL7 FHIR R4 `Task` specification. In `pacs_bridge` `v0.2.0.0`, the implemented `fhir_server` resource handlers are `Patient` (read/search), `ServiceRequest` (read/search/create/update), `ImagingStudy` (read/search), and `Subscription` (CRUD/search); `/Task` endpoints are not implemented in `pacs_bridge`.
 
 Task can represent workflow items like worklist entries.
 

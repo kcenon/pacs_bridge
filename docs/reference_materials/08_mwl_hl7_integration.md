@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-INTR-003"
+doc_title: "Modality Worklist and HL7 ORM Integration"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "INTR"
+---
+
 # Modality Worklist and HL7 ORM Integration
 
 ## Overview

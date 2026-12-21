@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-045"
+doc_title: "Deployment Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Deployment Guide
 
 > **Version:** 0.2.0.0
@@ -158,9 +168,9 @@ docker-compose down
 
 ### Prerequisites
 
-- C++23 compatible compiler (GCC 13+, Clang 14+)
-- CMake 3.20+
-- OpenSSL 1.1+ (for TLS)
+- C++23 compatible compiler (GCC 13.0+, Clang 16.0+ with `libc++`, AppleClang 15.0+, MSVC 2022+)
+- CMake 3.20+ (3.28+ for experimental C++20 modules)
+- OpenSSL 3.x (for TLS 1.2/1.3)
 - systemd (for service management)
 
 ### Build from Source

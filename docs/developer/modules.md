@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-049"
+doc_title: "Module Descriptions"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Module Descriptions
 
 > **Version:** 0.2.0.0
@@ -338,26 +348,36 @@ auto result = client.send(hl7_message);
 
 ### FHIR Module (`fhir/`)
 
-**Purpose:** RESTful FHIR R4 API gateway.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/component-architecture-dark.svg">
+  <img src="../assets/diagrams/component-architecture.svg" alt="PACS Bridge module and namespace architecture">
+</picture>
+
+**Purpose:** RESTful FHIR R4 API gateway (`BRIDGE_BUILD_FHIR`, default `OFF`; configurable `base_path`, default `/fhir`, e.g. `/fhir/r4`).
 
 **Key Classes:**
 
 | Class | Purpose |
 |-------|---------|
-| `fhir_server` | HTTP server for FHIR API |
-| `resource_handler` | Base class for resource handlers |
-| `patient_handler` | Patient resource operations |
-| `service_request_handler` | ServiceRequest operations |
-| `imaging_study_handler` | ImagingStudy operations |
+| `fhir_server` | HTTP/HTTPS server dispatching non-templated `resource_handler` instances |
+| `resource_handler` | Non-templated polymorphic base class returning `resource_result<T>` |
+| `patient_resource_handler` | Patient resource read and search (`_id`, `identifier`, `name`, `birthdate`) |
+| `service_request_handler` | ServiceRequest read, search, create, and update (`_id`, `patient`, `status`, `code`) |
+| `imaging_study_handler` | ImagingStudy read and search (`_id`, `patient`, `identifier`, `status`) |
+| `subscription_handler` | Subscription CRUD and search backed by `subscription_manager` (`_id`, `status`, `criteria`) |
 
-**Endpoints:**
+**Endpoints (assuming `base_path: "/fhir/r4"`):**
 
 | Path | Methods | Resource |
 |------|---------|----------|
-| `/fhir/r4/Patient` | GET, POST | Patient |
-| `/fhir/r4/Patient/{id}` | GET, PUT | Patient |
+| `/fhir/r4/Patient` | GET | Patient (search) |
+| `/fhir/r4/Patient/{id}` | GET | Patient (read) |
 | `/fhir/r4/ServiceRequest` | GET, POST | ServiceRequest |
-| `/fhir/r4/ImagingStudy` | GET | ImagingStudy |
+| `/fhir/r4/ServiceRequest/{id}` | GET, PUT | ServiceRequest |
+| `/fhir/r4/ImagingStudy` | GET | ImagingStudy (search) |
+| `/fhir/r4/ImagingStudy/{id}` | GET | ImagingStudy (read) |
+| `/fhir/r4/Subscription` | GET, POST | Subscription |
+| `/fhir/r4/Subscription/{id}` | GET, PUT, DELETE | Subscription |
 
 ### EMR Client Module (`emr/`)
 
@@ -661,24 +681,25 @@ auto patient = cache.lookup("12345");
 cache.add_alias("12345", "67890");  // Merge alias
 ```
 
-### Message Queue (`queue/`)
+### Routing & Persistent Queue (`router/`)
 
-**Purpose:** Reliable message delivery with persistence.
+**Purpose:** Rule-based message routing and reliable persistent delivery (`src/router/queue_manager.cpp`, `src/router/reliable_outbound_sender.cpp`).
 
 **Key Classes:**
 
 | Class | Purpose |
 |-------|---------|
-| `message_queue` | Queue interface |
-| `sqlite_queue` | SQLite-backed implementation |
-| `queue_worker` | Delivery worker thread |
+| `message_router` | Rule-based inbound HL7 routing (`std::shared_mutex`, pre-compiled regex filters) |
+| `outbound_router` | Destination rule matching and MLLP fan-out delivery |
+| `queue_manager` | SQLite WAL persistent queue (`PENDING`, `IN_PROGRESS`, `RETRY_SCHEDULED`, `DEAD_LETTER`) |
+| `reliable_outbound_sender` | Asynchronous worker pool, exponential backoff retry, and dead-letter recovery |
 
 **Features:**
 
-- SQLite persistence
-- Retry with exponential backoff
-- Dead letter queue
-- Multiple workers
+- SQLite WAL persistence with composite index dequeue
+- Retry with exponential backoff and interruptible worker shutdown
+- Dead-letter management and metrics
+- Multi-worker delivery pool
 
 **Configuration:**
 
@@ -693,13 +714,12 @@ queue:
 **Usage:**
 
 ```cpp
-sqlite_queue queue(config);
-queue.enqueue(message, "RIS_PRIMARY");
+queue_manager queue(queue_config{});
+queue.initialize();
+queue.enqueue("RIS_PRIMARY", serialized_hl7);
 
-queue.set_delivery_handler([](const message& msg, const std::string& dest) {
-    return mllp_client(dest).send(msg);
-});
-queue.start_workers();
+reliable_outbound_sender sender(sender_config{});
+sender.start();
 ```
 
 ### Configuration (`config/`)
@@ -1078,8 +1098,7 @@ public:
 2. **Register with FHIR server:**
 
 ```cpp
-fhir_server.register_handler("/fhir/r4/MyResource",
-    std::make_unique<my_resource_handler>());
+fhir_server.register_handler(std::make_shared<my_resource_handler>());
 ```
 
 ### Adding Custom Metrics
@@ -1126,7 +1145,7 @@ metrics.increment_counter("my_custom_metric", {{"label1", "value1"}});
 │  │  └────────────────────┬───────────────────────────┘  │ │         │
 │  │                       │                               │ │         │
 │  │  ┌──────────┬─────────▼─────────┬──────────────────┐ │ │         │
-│  │  │  cache   │    pacs_adapter   │      queue       │ │ │         │
+│  │  │  cache   │    pacs_adapter   │  router / queue  │ │ │         │
 │  │  └──────────┘───────────────────┘──────────────────┘ │ │         │
 │  └───────────────────────────────────────────────────────┘ │         │
 │                                                            │         │

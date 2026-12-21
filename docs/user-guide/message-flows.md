@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-063"
+doc_title: "Message Flows"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Message Flows
 
 > **Version:** 0.2.0.0
@@ -18,6 +28,11 @@
 ## Overview
 
 PACS Bridge supports multiple protocols and message types for healthcare system integration. This document describes the message flows between systems.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/interface-hl7-fhir-dicom-dark.svg">
+  <img src="../assets/diagrams/interface-hl7-fhir-dicom.svg" alt="HL7 v2.x, FHIR R4, and DICOM translation pipelines">
+</picture>
 
 ### Protocol Stack
 

@@ -1,14 +1,29 @@
+---
+doc_id: "PBR-INTR-001"
+doc_title: "Ecosystem Integration"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "INTR"
+---
+
 # Ecosystem Integration
 
 ## Position in kcenon Ecosystem
 
 - **Tier:** 6 (Medical Applications & Bridges)
 - **Lifecycle Status:** `active`
-- **Role:** HIS/RIS integration gateway translating HL7 v2.x (MLLP) and FHIR R4 clinical workflows to DICOM Modality Worklist (MWL) and MPPS services.
+- **Role:** C++23 HIS/RIS/EMR integration gateway translating HL7 v2.x (MLLP) and FHIR R4 clinical workflows to DICOM Modality Worklist (MWL) and MPPS services.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/ecosystem-self-dark.svg">
+  <img src="assets/diagrams/ecosystem-self.svg" alt="kcenon ecosystem topology highlighting pacs_bridge at Tier 6">
+</picture>
 
 ## Dependencies
 
-By default, `pacs_bridge` builds in **standalone mode** (`BRIDGE_STANDALONE_BUILD=ON`) using internal stubs with no external kcenon ecosystem build dependencies.
+By default, `pacs_bridge` builds in **standalone mode** (`BRIDGE_STANDALONE_BUILD=ON`) using C++23 `std::expected` and bundled `internal/result_stub.h` adapters with no external kcenon ecosystem build dependencies.
 
 In **integrated mode** (`BRIDGE_STANDALONE_BUILD=OFF`), `pacs_bridge` connects to the kcenon ecosystem stack:
 

@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-052"
+doc_title: "Operations Runbook"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Operations Runbook
 
 > **Version:** 0.2.0.0
