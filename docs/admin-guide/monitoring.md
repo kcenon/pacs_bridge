@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-047"
+doc_title: "Monitoring Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Monitoring Guide
 
 > **Version:** 0.2.0.0
@@ -523,7 +533,7 @@ sum(rate({job="pacs_bridge"} | json | level="error" [5m]))
 {
   "status": "healthy",
   "timestamp": "2025-12-10T12:00:00Z",
-  "version": "1.0.0",
+  "version": "0.2.0.0",
   "uptime_seconds": 86400,
   "components": {
     "hl7_listener": {

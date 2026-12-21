@@ -1,7 +1,7 @@
 ---
 doc_id: "PBR-PERF-001"
 doc_title: "PACS Bridge Performance Baseline and Optimization Report"
-doc_version: "1.0.0"
+doc_version: "0.2.0"
 doc_date: "2026-12-20"
 doc_status: "Released"
 project: "pacs_bridge"

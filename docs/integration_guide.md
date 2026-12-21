@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-INTR-002"
+doc_title: "Integration Module Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "INTR"
+---
+
 # Integration Module Guide
 
 > **Module**: `pacs::bridge::integration`
@@ -284,4 +294,4 @@ SRS performance targets (from `performance_types.h`):
 | Concurrent Connections | >= 50 | NFR-1.4 |
 | Memory Baseline | < 200 MB | NFR-1.5 |
 
-See [performance_report.md](performance_report.md) for benchmark results and methodology.
+See [performance/BASELINE.md](performance/BASELINE.md) (`PBR-PERF-001`) and [BENCHMARKS.md](BENCHMARKS.md) for current benchmark results, CI regression harnesses, and methodology (earlier Phase 5 standalone report is archived under [archive/performance_report.md](archive/performance_report.md)).

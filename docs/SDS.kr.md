@@ -1,10 +1,20 @@
+---
+doc_id: "PBR-GUID-034"
+doc_title: "소프트웨어 설계 명세서 - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # 소프트웨어 설계 명세서 - PACS Bridge
 
 > **문서 ID:** PACS-BRIDGE-SDS-001
 > **버전:** 0.2.0.0
 > **최종 수정일:** 2026-02-08
 > **언어:** [English](SDS.md) | **한국어**
-> **상태:** 초안
+> **상태:** 활성 (Active)
 
 ---
 
@@ -14,7 +24,7 @@
 
 | 문서 | 목적 |
 |------|------|
-| **[SDS_KO.md](SDS_KO.md)** (현재 문서) | 개요, 원칙, 모듈 요약 |
+| **[SDS.kr.md](SDS.kr.md)** (현재 문서) | 개요, 원칙, 모듈 요약 |
 | **[SDS_COMPONENTS.md](SDS_COMPONENTS.md)** | 상세 컴포넌트 설계 |
 | **[SDS_INTERFACES.md](SDS_INTERFACES.md)** | 인터페이스 명세 |
 | **[SDS_SEQUENCES.md](SDS_SEQUENCES.md)** | 시퀀스 다이어그램 |
@@ -178,6 +188,11 @@ PACS Bridge가 제공하는 기능:
 
 ### 2.2 계층형 아키텍처
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/layered-architecture-dark.svg">
+  <img src="assets/diagrams/layered-architecture.svg" alt="PACS Bridge 5계층 C++23 소프트웨어 아키텍처">
+</picture>
+
 PACS Bridge는 엄격한 계층형 아키텍처를 따릅니다:
 
 ```
@@ -241,17 +256,17 @@ PACS Bridge는 엄격한 계층형 아키텍처를 따릅니다:
 
 ### 3.3 에러 처리 전략
 
-모든 공개 API는 `common::Result<T>`를 반환합니다:
+핵심 **C++23** API는 `std::expected<T, error>`를 반환하며, 프로토콜 및 변환 모듈(`hl7`, `mapping`, `fhir`, `emr`)은 `Result<T>`(독립형 빌드 시 `internal/result_stub.h`의 `pacs::bridge::internal::Result<T>`, 통합 빌드 시 `kcenon::common::Result<T>`)를 사용합니다. FHIR `resource_handler` 메서드는 `resource_result<T>`(`std::variant<T, operation_outcome>`)를 반환합니다:
 
 ```cpp
 namespace pacs::bridge {
 
-// 에러 처리 패턴
-template<typename T>
-using Result = common::Result<T>;
+// 핵심 C++23 API 오류 전파
+template<typename T, typename E>
+using expected_t = std::expected<T, E>;
 
-// 사용 예시
-Result<hl7_message> parse_message(std::string_view raw) {
+// 모듈 Result<T> 패턴 (internal::result_stub 또는 common_system)
+Result<hl7_message> parse_message(std::string_view raw);
     if (raw.empty()) {
         return Result<hl7_message>::err(-900, "Empty message");
     }
@@ -320,8 +335,8 @@ Result<hl7_message> parse_message(std::string_view raw) {
 | ID | 제약사항 | 근거 |
 |----|----------|------|
 | **C1** | DICOM 서비스는 pacs_system v0.2.0+ 사용 필수 | 핵심 PACS 의존성 |
-| **C2** | kcenon 에코시스템만 사용 (외부 라이브러리 없음) | 에코시스템 일관성 |
-| **C3** | C++20 표준 필수 | 최신 언어 기능 |
+| **C2** | 기본 독립형 빌드(`BRIDGE_STANDALONE_BUILD=ON`) 및 선택적 `kcenon` 에코시스템 통합 | 배포 및 빌드 유연성 |
+| **C3** | **C++23** 표준 필수 (`cmake/CompilerFlags.cmake`, `std::expected`) | 최신 언어 및 오류 처리 기능 |
 | **C4** | 크로스 플랫폼 (Linux, macOS, Windows) | 배포 유연성 |
 | **C5** | HL7 v2.3.1 ~ v2.9 호환성 | 레거시 시스템 지원 |
 
@@ -476,8 +491,8 @@ modality_mapping:
 
 | 문서 | 설명 |
 |------|------|
-| [PRD_KO.md](PRD_KO.md) | 제품 요구사항 문서 |
-| [SRS_KO.md](SRS_KO.md) | 소프트웨어 요구사항 명세서 |
+| [PRD.kr.md](PRD.kr.md) | 제품 요구사항 문서 |
+| [SRS.kr.md](SRS.kr.md) | 소프트웨어 요구사항 명세서 |
 | pacs_system SDS | 핵심 PACS 설계 참조 |
 
 ### 8.3 참조 자료

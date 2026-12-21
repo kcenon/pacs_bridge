@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-059"
+doc_title: "DICOM to HL7 Attribute Mapping"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # DICOM to HL7 Attribute Mapping
 
 ## Overview

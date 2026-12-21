@@ -1,18 +1,27 @@
+---
+doc_id: "PBR-GUID-050"
+doc_title: "PACS Bridge Documentation"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # PACS Bridge Documentation
 
-Welcome to the PACS Bridge documentation. PACS Bridge is an integration gateway that connects Hospital Information Systems (HIS) and Radiology Information Systems (RIS) with Picture Archiving and Communication Systems (PACS).
+> **Version:** 0.2.0.0 | **Standard:** C++23 | **Language:** **English** | **Index:** [SSOT Registry (`PBR-*`)](https://github.com/kcenon/pacs_bridge/blob/main/docs/README.md)
+
+Welcome to the PACS Bridge documentation. PACS Bridge is a C++23 integration gateway that connects Hospital Information Systems (HIS) and Radiology Information Systems (RIS) with Picture Archiving and Communication Systems (PACS).
 
 ## What is PACS Bridge?
 
-PACS Bridge translates between HL7 v2.x/FHIR messaging protocols and DICOM services, enabling seamless workflow integration in radiology departments.
+PACS Bridge translates between HL7 v2.x/FHIR R4 messaging protocols and DICOM services, enabling seamless IHE Scheduled Workflow (SWF) integration in radiology departments.
 
-```
-┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│   HIS / RIS     │     │   PACS Bridge   │     │   PACS System   │
-│                 │◄───►│                 │◄───►│                 │
-│  HL7 / FHIR     │     │  Gateway Layer  │     │  DICOM Services │
-└─────────────────┘     └─────────────────┘     └─────────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/system-context-dark.svg">
+  <img src="assets/diagrams/system-context.svg" alt="PACS Bridge system context between HIS/RIS, EMR/EHR, DICOM modalities, and pacs_system">
+</picture>
 
 ## Key Features
 
@@ -96,9 +105,17 @@ pacs:
 
     ---
 
-    Architecture, modules, and contributing guidelines.
+    Architecture, modules, benchmarks, and contributing guidelines.
 
     [:octicons-arrow-right-24: Developer Guide](developer/architecture.md)
+
+-   :material-file-document-multiple:{ .lg .middle } **Specifications & Benchmarks**
+
+    ---
+
+    SSOT index (`PBR-*`), PRD/SRS/SDS (EN/KR), V&V reports, and performance baseline.
+
+    [:octicons-arrow-right-24: SSOT Index](https://github.com/kcenon/pacs_bridge/blob/main/docs/README.md) · [:octicons-arrow-right-24: Benchmarks](BENCHMARKS.md)
 
 </div>
 

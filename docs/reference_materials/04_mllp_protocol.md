@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-056"
+doc_title: "MLLP - Minimal Lower Layer Protocol"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # MLLP - Minimal Lower Layer Protocol
 
 ## Overview

@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-055"
+doc_title: "HL7 Segment Structures for Radiology"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # HL7 Segment Structures for Radiology
 
 ## Overview

@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-039"
+doc_title: "SDS - Interface Specifications"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # SDS - Interface Specifications
 
 > **Version:** 0.2.0.0
@@ -21,6 +31,11 @@
 ## 1. Overview
 
 ### 1.1 Interface Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/interface-hl7-fhir-dicom-dark.svg">
+  <img src="assets/diagrams/interface-hl7-fhir-dicom.svg" alt="HL7 v2.x, FHIR R4, and DICOM translation pipelines">
+</picture>
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -178,11 +193,13 @@
 │  │  Resource         │ Read │ Search │ Create │ Update │ Delete            ││
 │  │  ─────────────────┼──────┼────────┼────────┼────────┼───────            ││
 │  │  Patient          │  ✓   │   ✓    │   ✗    │   ✗    │   ✗               ││
-│  │  ServiceRequest   │  ✓   │   ✓    │   ✓    │   ✓    │   ✓               ││
+│  │  ServiceRequest   │  ✓   │   ✓    │   ✓    │   ✓    │   ✗               ││
 │  │  ImagingStudy     │  ✓   │   ✓    │   ✗    │   ✗    │   ✗               ││
-│  │  DiagnosticReport │  ✓   │   ✓    │   ✗    │   ✗    │   ✗               ││
-│  │  Task             │  ✓   │   ✓    │   ✓    │   ✓    │   ✗               ││
+│  │  Subscription     │  ✓   │   ✓    │   ✓    │   ✓    │   ✓               ││
+│  │  DiagnosticReport*│  ✗   │   ✗    │   ✗    │   ✗    │   ✗               ││
 │  │                                                                          ││
+│  │  * DiagnosticReport is outbound-only via emr::diagnostic_report_builder  ││
+│  │    and emr::fhir_result_poster.                                          ││
 │  └─────────────────────────────────────────────────────────────────────────┘│
 │                                                                              │
 │  ┌─────────────────────────────────────────────────────────────────────────┐│
@@ -196,13 +213,15 @@
 │  │  GET    /fhir/ServiceRequest?patient=xx Search orders                   ││
 │  │  POST   /fhir/ServiceRequest            Create order                    ││
 │  │  PUT    /fhir/ServiceRequest/{id}       Update order                    ││
-│  │  DELETE /fhir/ServiceRequest/{id}       Cancel order                    ││
 │  │                                                                          ││
 │  │  GET    /fhir/ImagingStudy/{id}         Read study                      ││
 │  │  GET    /fhir/ImagingStudy?patient=xx   Search studies                  ││
 │  │                                                                          ││
-│  │  GET    /fhir/DiagnosticReport/{id}     Read report                     ││
-│  │  GET    /fhir/DiagnosticReport?study=xx Search reports                  ││
+│  │  GET    /fhir/Subscription/{id}         Read subscription               ││
+│  │  GET    /fhir/Subscription?status=xx    Search subscriptions            ││
+│  │  POST   /fhir/Subscription              Create subscription             ││
+│  │  PUT    /fhir/Subscription/{id}         Update subscription             ││
+│  │  DELETE /fhir/Subscription/{id}         Delete subscription             ││
 │  │                                                                          ││
 │  │  GET    /fhir/metadata                  Capability Statement            ││
 │  │                                                                          ││
@@ -213,19 +232,19 @@
 │  ├─────────────────────────────────────────────────────────────────────────┤│
 │  │                                                                          ││
 │  │  Patient:                                                                ││
-│  │    • _id, identifier, name, birthdate, gender                           ││
+│  │    • _id, identifier, name, birthdate                                    ││
 │  │                                                                          ││
 │  │  ServiceRequest:                                                         ││
-│  │    • _id, patient, status, intent, authored, requester                  ││
+│  │    • _id, patient, status, code                                          ││
 │  │                                                                          ││
 │  │  ImagingStudy:                                                           ││
-│  │    • _id, patient, status, started, modality, identifier               ││
+│  │    • _id, patient, identifier, status                                    ││
 │  │                                                                          ││
-│  │  DiagnosticReport:                                                       ││
-│  │    • _id, patient, status, issued, result                               ││
+│  │  Subscription:                                                           ││
+│  │    • _id, status, criteria                                               ││
 │  │                                                                          ││
 │  │  Common:                                                                 ││
-│  │    • _count (pagination), _sort, _include                               ││
+│  │    • _count, _offset (pagination)                                        ││
 │  │                                                                          ││
 │  └─────────────────────────────────────────────────────────────────────────┘│
 │                                                                              │
@@ -752,16 +771,20 @@ private:
 
 ## 5. Ecosystem Integration Interfaces
 
-### INT-ECO-001: Result<T> Pattern
+### INT-ECO-001: Error Handling (`std::expected` & `Result<T>`)
 
-**Traces to:** common_system integration
+**Traces to:** C++23 standalone / `common_system` integration
 
 ```cpp
 namespace pacs::bridge {
 
-// Use common_system Result<T> for error handling
+// Core C++23 modules (mllp, router, pacs_adapter, bridge_server) use std::expected<T, error>
+// Protocol & translation modules (hl7, mapping, fhir, emr) use Result<T> backed by:
+// - pacs::bridge::internal::Result<T> (include/pacs/bridge/internal/result_stub.h, standalone)
+// - kcenon::common::Result<T> (BRIDGE_STANDALONE_BUILD=OFF)
+// FHIR resource_handler methods return resource_result<T> = std::variant<T, operation_outcome>
 template<typename T>
-using Result = common::Result<T>;
+using Result = internal::Result<T>;
 
 /**
  * @brief Error creation helpers

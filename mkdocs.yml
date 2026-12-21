@@ -3,6 +3,9 @@ site_description: HIS/RIS integration bridge for PACS System
 site_author: kcenon
 site_url: https://kcenon.github.io/pacs_bridge/
 
+exclude_docs: |
+  /README.md
+
 repo_name: kcenon/pacs_bridge
 repo_url: https://github.com/kcenon/pacs_bridge
 
@@ -87,9 +90,18 @@ nav:
       - Ecosystem Integration: ECOSYSTEM.md
       - Modules: developer/modules.md
       - Contributing: developer/contributing.md
-  - Operations:
+      - README Policy: contributing/README_POLICY.md
+  - Operations & Benchmarks:
       - Runbook: operations/runbook.md
+      - Benchmarks Overview: BENCHMARKS.md
+      - Performance Baseline: performance/BASELINE.md
   - Specifications:
       - PRD: PRD.md
       - SRS: SRS.md
       - SDS: SDS.md
+      - SDS Components: SDS_COMPONENTS.md
+      - SDS Interfaces: SDS_INTERFACES.md
+      - SDS Sequences: SDS_SEQUENCES.md
+      - SDS Traceability: SDS_TRACEABILITY.md
+      - Verification Report: VERIFICATION_REPORT.md
+      - Validation Report: VALIDATION_REPORT.md

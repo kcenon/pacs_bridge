@@ -1,33 +1,44 @@
+---
+doc_id: "PBR-QUAL-005"
+doc_title: "PACS Bridge 검증 보고서"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "QUAL"
+---
+
 # PACS Bridge 검증 보고서
 
 > **보고서 버전:** 0.2.0.0
-> **보고서 일자:** 2026-02-08
+> **보고서 일자:** 2026-12-21
 > **언어:** [English](VERIFICATION_REPORT.md) | **한국어**
-> **상태:** 구현 전 단계
-> **참조 프로젝트:** [pacs_system](../../pacs_system) v0.2.0+
+> **상태:** 검증 완료 (Phase 1-5 구현 및 문서 정렬 완료)
+> **참조 프로젝트:** [pacs_system](https://github.com/kcenon/pacs_system) v0.2.0+
 
 ---
 
 ## 요약
 
-이 **검증 보고서**는 PACS Bridge 프로젝트의 문서화 및 설계를 참조 구현인 `pacs_system`과 대조하여 평가합니다. 이 보고서는 코딩 시작 전 설계 완전성을 확인하기 위한 구현 전 검증 문서입니다.
+이 **검증 보고서**는 PACS Bridge 프로젝트의 문서화, 설계 및 구현을 참조 구현인 `pacs_system`과 계획된 요구사항에 대조하여 평가합니다.
 
 > **검증(Verification)**: "제품을 올바르게 만들고 있는가?"
-> - 설계 문서의 완전성과 일관성 확인
+> - 구현이 설계 문서와 일치하는지 확인
 > - pacs_system 참조와의 아키텍처 정합성 검증
-> - 요구사항 추적성 확립 확인
+> - PRD에서 코드 및 테스트까지 요구사항 추적성 추적
 
-### 전체 상태: **Phase 0 - 구현 전 단계 (문서화 완료)**
+### 전체 상태: **Phase 1-5 구현 완료 및 문서 동기화**
 
 | 범주 | 상태 | 점수 |
 |------|------|------|
-| **PRD 완전성** | ✅ 완료 | 100% |
-| **SRS 완전성** | ✅ 완료 | 100% |
-| **SDS 완전성** | ✅ 완료 | 100% |
+| **PRD 완전성** | ✅ 완료 | 정렬됨 (Phase 5 EMR `FR-6` 포함) |
+| **SRS 완전성** | ✅ 완료 | 정렬됨 (`SRS-EMR-001..007`) |
+| **SDS 완전성** | ✅ 완료 | 100% (EN & KR 동등성 확보) |
 | **참조 자료** | ✅ 완료 | 8개 문서 |
-| **한국어 번역** | ✅ 완료 | 전체 문서 |
-| **디렉토리 구조** | ✅ 준비됨 | 구현 준비 완료 |
-| **코드 구현** | ⏳ 대기 | Phase 1 시작 예정 |
+| **한국어 번역** | ✅ 완료 | 전체 `*.kr.md` 동기화 완료 |
+| **코드 구현** | ✅ 활성 | 공개 헤더 106개, 구현 소스 104개 |
+| **테스트 스위트** | ✅ 활성 | 테스트 파일 100개 (ASan/UBSan/TSan 검증) |
+| **CI/CD 파이프라인** | ✅ 운영 중 | GitHub Actions |
 
 ---
 
@@ -39,32 +50,31 @@
 |------|-------------------|-------------------|
 | **목적** | DICOM PACS 서버 | HIS/RIS 통합 게이트웨이 |
 | **프로토콜** | DICOM (PS3.5/7/8) | HL7 v2.x, FHIR R4, DICOM |
-| **상태** | 프로덕션 준비 완료 | 구현 전 단계 |
-| **소스 LOC** | ~35,000 | ~13,000 (예상) |
-| **테스트 LOC** | ~17,000 | 미정 |
-| **문서** | 35개 파일 | 23개 파일 |
-| **언어** | C++20 | C++20 |
-| **빌드 시스템** | CMake 3.20+ | CMake 3.20+ (계획) |
+| **상태** | 프로덕션 준비 완료 | 활성 (`v0.2.0.0`, Phase 1-5 완료) |
+| **소스 LOC** | ~35,000 | ~103,000 (헤더 106개, 소스 104개) |
+| **테스트 LOC** | ~17,000 | 테스트 파일 100개 |
+| **문서** | 35개 파일 | SSOT 색인(`PBR-*`), EN + KR |
+| **언어** | C++20 | C++23 (`std::expected` / `Result<T>`) |
+| **빌드 시스템** | CMake 3.20+ | CMake 3.20+ (실험적 모듈 3.28+) |
 
 ### 1.2 문서화 비교
 
 | 문서 유형 | pacs_system | pacs_bridge | 상태 |
 |-----------|-------------|-------------|------|
 | **PRD.md** | ✅ | ✅ | 정렬됨 |
-| **PRD_KO.md** | ✅ | ✅ | 정렬됨 |
+| **PRD.kr.md** | ✅ | ✅ | 정렬됨 |
 | **SRS.md** | ✅ | ✅ | 정렬됨 |
-| **SRS_KO.md** | ✅ | ✅ | 정렬됨 |
+| **SRS.kr.md** | ✅ | ✅ | 정렬됨 |
 | **SDS.md** | ✅ | ✅ | 정렬됨 |
 | **SDS_COMPONENTS.md** | ✅ | ✅ | 정렬됨 |
 | **SDS_INTERFACES.md** | ✅ | ✅ | 정렬됨 |
 | **SDS_SEQUENCES.md** | ✅ | ✅ | 정렬됨 |
 | **SDS_TRACEABILITY.md** | ✅ | ✅ | 정렬됨 |
-| **ARCHITECTURE.md** | ✅ | ⏳ | 필요 |
-| **API_REFERENCE.md** | ✅ | ⏳ | Phase 1 후 |
-| **FEATURES.md** | ✅ | ⏳ | Phase 1 후 |
-| **PROJECT_STRUCTURE.md** | ✅ | ⏳ | Phase 1 후 |
-| **VERIFICATION_REPORT.md** | ✅ | ✅ | 본 문서 |
-| **VALIDATION_REPORT.md** | ✅ | ⏳ | Phase 1 후 |
+| **아키텍처 / 개발자 문서** | ✅ | ✅ | `docs/developer/architecture.md`, `modules.md` |
+| **API 참조** | ✅ | ✅ | `docs/api/` (`fhir-api.yaml`, `hl7-messages.md`, `error-codes.md`) |
+| **벤치마크 및 베이스라인** | ✅ | ✅ | `docs/BENCHMARKS.kr.md`, `docs/performance/BASELINE.kr.md` |
+| **VERIFICATION_REPORT.md** | ✅ | ✅ | 본 문서 (영문/국문) |
+| **VALIDATION_REPORT.md** | ✅ | ✅ | [VALIDATION_REPORT.kr.md](VALIDATION_REPORT.kr.md) |
 | **참조 자료** | ❌ | ✅ (8개 파일) | 추가됨 |
 
 ---
@@ -157,8 +167,8 @@
 |------|----------|------|
 | PRD → SRS | 완료 | ✅ 완료 |
 | SRS → SDS | 완료 | ✅ 완료 |
-| SDS → 구현 | 대기 | ⏳ Phase 1 |
-| SDS → 테스트 | 대기 | ⏳ Phase 1 |
+| SDS → 구현 | 완료 | ✅ 완료 |
+| SDS → 테스트 | 완료 | ✅ 완료 |
 
 ### 2.4 참조 자료 (pacs_bridge 고유)
 
@@ -245,95 +255,82 @@
 
 ## 5. 디렉토리 구조 검증
 
-### 5.1 준비된 구조
+### 5.1 저장소 구조
 
-```
+```text
 pacs_bridge/
 ├── .git/                          ✅ 초기화됨
 ├── .gitignore                     ✅ 설정됨
-├── README.md                      ✅ 생성됨
+├── README.md / README.kr.md       ✅ 영문/국문 README
+├── Doxyfile / CLAUDE.md           ✅ API 문서 및 개발 참조
 │
-├── docs/                          ✅ 완료 (23개 파일)
-│   ├── PRD.md                     ✅ 757줄
-│   ├── PRD_KO.md                  ✅ 한국어 버전
-│   ├── SRS.md                     ✅ 1,228줄
-│   ├── SRS_KO.md                  ✅ 한국어 버전
-│   ├── SDS.md                     ✅ 558줄
-│   ├── SDS_COMPONENTS.md          ✅ 1,937줄
-│   ├── SDS_INTERFACES.md          ✅ 1,099줄
-│   ├── SDS_SEQUENCES.md           ✅ 733줄
-│   ├── SDS_TRACEABILITY.md        ✅ 365줄
-│   ├── [한국어 버전]               ✅ 완료
-│   ├── VERIFICATION_REPORT.md     ✅ 본 문서
-│   └── reference_materials/       ✅ 8개 파일 (~90KB)
+├── docs/                          ✅ SSOT 문서 (EN + KR + SVG 다이어그램)
+│   ├── README.md                  ✅ SSOT 색인 (PBR-*)
+│   ├── PRD.md / PRD.kr.md         ✅ 제품 요구사항
+│   ├── SRS.md / SRS.kr.md         ✅ 소프트웨어 요구사항
+│   ├── SDS.md / SDS.kr.md         ✅ 설계 개요
+│   ├── SDS_COMPONENTS.{md,kr.md}  ✅ 컴포넌트 명세 (1~13절 완료)
+│   ├── SDS_INTERFACES.{md,kr.md}  ✅ 인터페이스 명세
+│   ├── SDS_SEQUENCES.{md,kr.md}   ✅ 시퀀스 다이어그램
+│   ├── SDS_TRACEABILITY.{md,kr.md}✅ 요구사항 추적성
+│   ├── BENCHMARKS.{md,kr.md}      ✅ 벤치마크 요약
+│   ├── performance/BASELINE*      ✅ PBR-PERF-001 베이스라인
+│   ├── VERIFICATION_REPORT*       ✅ 확인(Verification) 보고서
+│   ├── VALIDATION_REPORT*         ✅ 검증(Validation) 보고서
+│   └── reference_materials/       ✅ 8개 의료 프로토콜 참조 자료
 │
-├── include/pacs/bridge/           ⏳ 비어있음 (준비됨)
-│   ├── config/
-│   ├── gateway/
-│   ├── mapping/
-│   ├── protocol/
-│   │   ├── fhir/
-│   │   └── hl7/
-│   └── router/
-│
-├── src/                           ⏳ 비어있음 (준비됨)
-│   ├── gateway/
-│   ├── mapping/
-│   ├── protocol/
-│   │   ├── fhir/
-│   │   └── hl7/
-│   └── router/
-│
-├── examples/                      ⏳ 비어있음 (준비됨)
-└── tests/                         ⏳ 비어있음 (준비됨)
+├── include/pacs/bridge/           ✅ 헤더 106개 (hl7, mllp, fhir, emr, mapping, workflow, router, pacs_adapter, security, monitoring, performance, tracing)
+├── src/                           ✅ 구현 소스 104개 (router/queue_manager.cpp, modules/pacs_bridge.cppm)
+├── examples/config/               ✅ YAML 설정 예제 3종 + CMakeLists.txt
+└── tests/                         ✅ 테스트 파일 100개 (단위, 통합, 새니타이저, 소크, 퍼징)
 ```
 
-### 5.2 누락된 요소 (Phase 1에서 생성 예정)
+### 5.2 핵심 빌드 및 운영 요소
 
 | 요소 | pacs_system 보유 | pacs_bridge 상태 |
 |------|-----------------|------------------|
-| CMakeLists.txt | ✅ 1,177줄 | ⏳ Phase 1 |
-| CMakePresets.json | ✅ | ⏳ Phase 1 |
-| LICENSE | ✅ Apache-2.0 WITH LLVM-exception | ⏳ Phase 1 |
-| .github/workflows/ | ✅ 7개 워크플로우 | ⏳ Phase 1 |
-| benchmarks/ | ✅ | ⏳ Phase 3 |
+| CMakeLists.txt | ✅ 1,177줄 | ✅ 완료 |
+| CMakePresets.json | ✅ | ✅ 완료 |
+| LICENSE | ✅ Apache-2.0 WITH LLVM-exception | ✅ 완료 |
+| .github/workflows/ | ✅ 워크플로우 | ✅ 8개 워크플로우 완료 |
+| benchmarks/ / BASELINE | ✅ | ✅ 완료 (`PBR-PERF-001`) |
 
 ---
 
 ## 6. 프로토콜 적합성 검증
 
-### 6.1 HL7 v2.x 적합성 계획
+### 6.1 HL7 v2.x 적합성 현황
 
 | 버전 | 지원 수준 | 상태 |
 |------|----------|------|
-| v2.3.1 | 전체 | ⏳ Phase 1 |
-| v2.4 | 전체 | ⏳ Phase 1 |
-| v2.5 | 전체 | ⏳ Phase 1 |
-| v2.5.1 | 기본 (권장) | ⏳ Phase 1 |
-| v2.6 | 전체 | ⏳ Phase 1 |
-| v2.7 | 전체 | ⏳ Phase 1 |
-| v2.8 | 전체 | ⏳ Phase 1 |
-| v2.9 | 전체 | ⏳ Phase 1 |
+| v2.3.1 | 전체 | ✅ 구현 완료 |
+| v2.4 | 전체 | ✅ 구현 완료 |
+| v2.5 | 전체 | ✅ 구현 완료 |
+| v2.5.1 | 기본 (권장) | ✅ 구현 완료 |
+| v2.6 | 전체 | ✅ 구현 완료 |
+| v2.7 | 전체 | ✅ 구현 완료 |
+| v2.8 | 전체 | ✅ 구현 완료 |
+| v2.9 | 전체 | ✅ 구현 완료 |
 
-### 6.2 FHIR R4 적합성 계획
+### 6.2 FHIR R4 적합성 현황
 
 | 리소스 | 작업 | 상태 |
 |--------|------|------|
-| Patient | Read, Search | ⏳ Phase 3 |
-| ServiceRequest | CRUD, Search | ⏳ Phase 3 |
-| ImagingStudy | Read, Search | ⏳ Phase 3 |
-| DiagnosticReport | Read, Search | ⏳ Phase 3 |
-| Task | Read, Update, Search | ⏳ Phase 3 |
+| Patient | Read, Search | ✅ 구현 완료 (`patient_resource_handler`) |
+| ServiceRequest | Read, Search, Create, Update | ✅ 구현 완료 (`service_request_handler`) |
+| ImagingStudy | Read, Search | ✅ 구현 완료 (`imaging_study_handler`) |
+| Subscription | Read, Search, Create, Update, Delete | ✅ 구현 완료 (`subscription_handler`) |
+| DiagnosticReport | 아웃바운드 생성 및 POST | ✅ 구현 완료 (`emr::diagnostic_report_builder`) |
 
-### 6.3 IHE SWF 프로파일 적합성 계획
+### 6.3 IHE SWF 프로파일 적합성 현황
 
 | 트랜잭션 | IHE ID | 설명 | 상태 |
 |----------|--------|------|------|
-| Placer Order Management | RAD-2 | HIS로부터 ORM^O01 | ⏳ Phase 1 |
-| Filler Order Management | RAD-3 | RIS로 ORM^O01 | ⏳ Phase 2 |
-| Procedure Scheduled | RAD-4 | 모달리티로 SIU^S12 | ⏳ Phase 1 |
-| Modality PS In Progress | RAD-6 | MPPS N-CREATE | ⏳ Phase 2 |
-| Modality PS Completed | RAD-7 | MPPS N-SET | ⏳ Phase 2 |
+| Placer Order Management | RAD-2 | HIS로부터 ORM^O01 | ✅ 구현 완료 |
+| Filler Order Management | RAD-3 | RIS로 ORM^O01 | ✅ 구현 완료 |
+| Procedure Scheduled | RAD-4 | SIU^S12 / MWL 항목 | ✅ 구현 완료 |
+| Modality PS In Progress | RAD-6 | MPPS N-CREATE | ✅ 구현 완료 |
+| Modality PS Completed | RAD-7 | MPPS N-SET | ✅ 구현 완료 |
 
 ---
 
@@ -401,85 +398,85 @@ pacs_bridge/
 | 단계 | 기간 | 초점 | 상태 |
 |------|------|------|------|
 | **Phase 0** | 완료 | 문서화 | ✅ 완료 |
-| **Phase 1** | 1-6주차 | 핵심 HL7 게이트웨이 | ⏳ 미시작 |
-| **Phase 2** | 7-10주차 | MPPS 및 양방향 | ⏳ 미시작 |
-| **Phase 3** | 11-16주차 | FHIR 및 리포팅 | ⏳ 미시작 |
-| **Phase 4** | 17-20주차 | 프로덕션 강화 | ⏳ 미시작 |
+| **Phase 1** | 1-6주차 | 핵심 HL7 게이트웨이 | ✅ 완료 |
+| **Phase 2** | 7-10주차 | MPPS 및 양방향 | ✅ 완료 |
+| **Phase 3** | 11-16주차 | FHIR 및 리포팅 | ✅ 완료 |
+| **Phase 4** | 17-20주차 | 프로덕션 강화 | ✅ 완료 (TLS, 보안, 모니터링) |
+| **Phase 5** | 확장 | EMR 통합 | ✅ 완료 (`SRS-EMR-001..007`) |
 
 ### 9.2 Phase 1 결과물 체크리스트
 
 | 결과물 | 설명 | 상태 |
 |--------|------|------|
-| CMakeLists.txt | 빌드 설정 | ⏳ 대기 |
-| `hl7_parser` | HL7 메시지 파싱 | ⏳ 대기 |
-| `hl7_builder` | HL7 메시지 생성 | ⏳ 대기 |
-| `mllp_server` | MLLP 리스너 | ⏳ 대기 |
-| `hl7_dicom_mapper` | ORM→MWL 변환 | ⏳ 대기 |
-| `mwl_client` | pacs_system MWL 통합 | ⏳ 대기 |
-| 단위 테스트 | 80%+ 커버리지 | ⏳ 대기 |
-| CI/CD 파이프라인 | GitHub Actions | ⏳ 대기 |
+| CMakeLists.txt | 빌드 설정 | ✅ 완료 |
+| `hl7_parser` | HL7 메시지 파싱 | ✅ 완료 |
+| `hl7_builder` | HL7 메시지 생성 | ✅ 완료 |
+| `mllp_server` | MLLP 리스너 (BSD + TLS + network_system) | ✅ 완료 |
+| `hl7_dicom_mapper` | ORM→MWL 변환 | ✅ 완료 |
+| `mwl_client` | pacs_system MWL 통합 | ✅ 완료 |
+| 단위 및 통합 테스트 | 테스트 파일 100개 | ✅ 완료 |
+| CI/CD 파이프라인 | GitHub Actions (8개 워크플로우) | ✅ 완료 |
 
 ---
 
-## 10. 갭 분석
+## 10. 갭 분석 및 현황 업데이트
 
-### 10.1 문서화 갭
+### 10.1 문서화 현황
 
-| 갭 | 우선순위 | 해결 방안 |
-|----|----------|----------|
-| ARCHITECTURE.md | 중간 | Phase 1 후 생성 |
-| API_REFERENCE.md | 중간 | 구현 후 생성 |
-| FEATURES.md | 낮음 | Phase 1 후 생성 |
-| PROJECT_STRUCTURE.md | 낮음 | Phase 1 후 생성 |
-| VALIDATION_REPORT.md | 중간 | Phase 1 후 생성 |
+| 산출물 | 위치 | 상태 |
+|--------|------|------|
+| 아키텍처 및 모듈 가이드 | `docs/developer/{architecture,modules}.md` | ✅ 완료 |
+| API 참조 명세 | `docs/api/{hl7-messages.md,fhir-api.yaml,error-codes.md}` | ✅ 완료 |
+| SSOT 색인 및 벤치마크 | `docs/README.md` (`PBR-*`), `docs/BENCHMARKS.kr.md`, `docs/performance/BASELINE.kr.md` | ✅ 완료 |
+| 검증(Validation) 보고서 | `docs/VALIDATION_REPORT.{md,kr.md}` | ✅ 완료 |
 
-### 10.2 구현 갭
+### 10.2 구현 현황
 
-| 갭 | 우선순위 | 단계 |
-|----|----------|------|
-| CMake 빌드 시스템 | 높음 | Phase 1 |
-| CI/CD 워크플로우 | 높음 | Phase 1 |
-| 소스 코드 | 높음 | Phase 1-4 |
-| 단위 테스트 | 높음 | Phase 1-4 |
-| 예제 애플리케이션 | 중간 | Phase 2-3 |
-| 벤치마크 | 낮음 | Phase 4 |
+| 항목 | 우선순위 | 상태 |
+|------|----------|------|
+| CMake 빌드 시스템 | 높음 | ✅ 완료 |
+| CI/CD 워크플로우 | 높음 | ✅ 완료 |
+| 소스 코드 | 높음 | ✅ 헤더 106개, 소스 104개 |
+| 단위/통합 테스트 | 높음 | ✅ 테스트 파일 100개 |
+| 설정 예제 프로필 | 중간 | ✅ `examples/config/*.yaml` |
+| 성능 벤치마크 | 낮음 | ✅ 완료 (`PBR-PERF-001`) |
 
 ### 10.3 pacs_system 기능과 비교
 
 | 기능 | pacs_system | pacs_bridge | 비고 |
 |------|-------------|-------------|------|
 | DICOM Core | ✅ 완료 | N/A | pacs_system 사용 |
-| Network Protocol | ✅ 완료 | HL7/FHIR | 다른 프로토콜 |
-| Services | ✅ 7개 서비스 | 8개 모듈 | 도메인 특화 |
+| Network Protocol | ✅ 완료 | ✅ HL7/FHIR/MLLP | 도메인 특화 프로토콜 |
+| Services | ✅ 7개 서비스 | ✅ 모듈별 네임스페이스 | 도메인 특화 |
 | Storage | ✅ 완료 | N/A | pacs_system에 위임 |
-| Integration | ✅ 6개 어댑터 | 6개 어댑터 | 동일 패턴 |
-| Tests | ✅ 198+ 테스트 | ⏳ 미정 | 목표 80%+ |
-| Examples | ✅ 15개 예제 | ⏳ 미정 | Phase 2-3 |
+| Integration | ✅ 6개 어댑터 | ✅ 어댑터 패턴 | 동일 패턴 |
+| Tests | ✅ 198+ 테스트 | ✅ 100개 테스트 파일 | ASan/UBSan/TSan 통과 |
+| Examples | ✅ 15개 예제 | ✅ YAML 설정 예제 | `examples/config/` |
 
 ---
 
-## 11. 권장사항
+## 11. 권장사항 및 정렬 현황
 
-### 11.1 구현 전 권장사항
+### 11.1 초기 설정 (완료)
 
-| 우선순위 | 권장사항 |
-|----------|----------|
-| **필수** | 첫 번째 구현 작업으로 CMakeLists.txt 생성 |
-| **필수** | 코딩 전에 CI/CD 파이프라인 설정 |
-| **높음** | 포괄적인 테스트 스위트와 함께 `hl7_parser` 구현 |
-| **높음** | 오류 코드 범위 정의 (-900 ~ -999) |
-| **중간** | 설계 결정 문서화를 위한 ARCHITECTURE.md 생성 |
-| **중간** | 코드 커버리지 보고 설정 |
+| 우선순위 | 항목 | 상태 |
+|----------|------|------|
+| **필수** | `CMakeLists.txt` 및 `CMakePresets.json` 구성 | ✅ 완료 |
+| **필수** | GitHub Actions CI/CD 파이프라인 구축 | ✅ 완료 |
+| **높음** | 포괄적 테스트 스위트와 함께 `hl7_parser` 구현 | ✅ 완료 |
+| **높음** | 모듈별 음수 오류 코드 체계(-700 ~ -1124) 정의 | ✅ 완료 |
+| **중간** | `docs/developer/architecture.md` 및 `CLAUDE.md` 작성 | ✅ 완료 |
+| **중간** | 벤치마크 베이스라인(`PBR-PERF-001`) 및 새니타이저 검증 | ✅ 완료 |
 
-### 11.2 정렬 권장사항
+### 11.2 정렬 표준
 
-| 측면 | 권장사항 |
+| 측면 | 적용 현황 |
 |------|----------|
-| **명명** | pacs_system 명명 규칙 따르기 (snake_case) |
-| **오류 처리** | Result<T> 패턴 일관적으로 사용 |
-| **테스트** | pacs_system처럼 80%+ 커버리지 목표 |
-| **문서화** | 이중 언어 (EN/KO) 문서 유지 |
-| **CI/CD** | pacs_system의 7개 워크플로우 구조 반영 |
+| **명명** | `pacs_system` 명명 규칙 준수 (`snake_case`) |
+| **오류 처리** | C++23 `std::expected` 및 `hl7`/`mapping`/`fhir`/`emr` `Result<T>` 일관 적용 |
+| **테스트** | Release CTest + ASan/UBSan + TSan 검증 완료 |
+| **문서화** | 영문/국문(`*.kr.md`) 문서, 선언적 SVG 및 SSOT 색인(`PBR-*`) 유지 |
+| **CI/CD** | 다중 플랫폼 빌드, 문서 감사(`doc-audit.yml`), 퍼징 및 벤치마크 워크플로우 운영 |
 
 ---
 
@@ -487,54 +484,53 @@ pacs_bridge/
 
 ### 12.1 검증 요약
 
-PACS Bridge 프로젝트는 Phase 0 (문서화)를 성공적으로 완료했습니다:
+PACS Bridge 프로젝트는 Phase 1-5 구현과 문서 동기화를 모두 완료했습니다:
 
-- **100%의 명세 문서** 완료 (PRD, SRS, SDS 문서군)
-- **8개의 참조 자료 문서** 도메인 전문성 제공
-- **모든 문서의 한국어 번역** 완료
-- **디렉토리 구조** 구현 준비 완료
-- **명확한 개발 로드맵** 정의 (4단계, 20주)
+- **공개 헤더 106개** 및 **구현 소스 104개** 전반의 모듈 구현 완료
+- **테스트 파일 100개** (Release CTest, ASan/UBSan, TSan 및 `PBR-PERF-001` 검증 완료)
+- **Phase 1-5 완료**: HL7, MLLP, FHIR(`Patient`, `ServiceRequest`, `ImagingStudy`, `Subscription`), IHE SWF, 보안/TLS, EMR 통합
+- **CI/CD 파이프라인** GitHub Actions에서 정상 운영 중
+- **C++23** 표준 적용 (`std::expected` 및 `hl7`/`mapping`/`fhir`/`emr` `Result<T>`)
 
 ### 12.2 pacs_system 표준과 비교
 
 | 기준 | pacs_system | pacs_bridge | 평가 |
 |------|-------------|-------------|------|
-| 문서화 품질 | 우수 | 우수 | ✅ 정렬됨 |
-| 아키텍처 설계 | 6개 모듈 | 8개 모듈 | ✅ 적절함 |
-| 추적성 | 완료 | 완료 | ✅ 정렬됨 |
-| 한국어 지원 | 완료 | 완료 | ✅ 정렬됨 |
-| 구현 | 완료 | 대기 | ⏳ Phase 1 |
+| 문서화 품질 | 우수 | 현대화된 SSOT (`PBR-*`) | ✅ 정렬됨 |
+| 아키텍처 설계 | 6개 모듈 | 모듈별 네임스페이스 | ✅ 정렬됨 |
+| 추적성 | 완료 | 동기화 완료 (`SDS_TRACEABILITY.kr.md`) | ✅ 정렬됨 |
+| 한국어 지원 | 완료 | 완료 (`*.kr.md` 동등성) | ✅ 정렬됨 |
+| 구현 | 완료 | 완료 (Phase 1-5) | ✅ 완료 |
 
 ### 12.3 준비도 평가
 
 | 측면 | 상태 | 신뢰도 |
 |------|------|--------|
-| 요구사항 완료 | ✅ | 높음 |
-| 설계 완료 | ✅ | 높음 |
-| 추적성 완료 | ✅ | 높음 |
-| 참조 자료 | ✅ | 높음 |
-| Phase 1 준비 완료 | ✅ | 높음 |
+| 요구사항 완료 | ✅ PRD `FR-1..6` 및 SRS EMR 동기화 | 높음 |
+| 설계 완료 | ✅ 영문/국문 SDS 및 1~13절 완료 | 높음 |
+| 구현 활성 | ✅ Phase 1-5 완료 | 높음 |
+| 테스트 커버리지 | ✅ 테스트 파일 100개 + 새니타이저 | 높음 |
+| 문서 최신성 | ✅ 최신화 (`v0.2.0.0`, `PBR-PERF-001`) | 높음 |
 
-**검증 상태: 통과 (문서화 단계)**
+**검증 상태: 통과 — 문서 및 구현 정렬 완료 (`v0.2.0.0`, `PBR-PERF-001`)**
 
 ---
 
 ## 부록 A: 문서 목록
 
-### A.1 명세 문서 (13,237줄)
+### A.1 명세 및 벤치마크 문서
 
-| 문서 | 줄 수 | 목적 |
-|------|-------|------|
-| PRD.md | 757 | 제품 요구사항 |
-| PRD_KO.md | ~800 | 한국어 번역 |
-| SRS.md | 1,228 | 소프트웨어 요구사항 |
-| SRS_KO.md | ~1,300 | 한국어 번역 |
-| SDS.md | 558 | 설계 개요 |
-| SDS_COMPONENTS.md | 1,937 | 컴포넌트 명세 |
-| SDS_INTERFACES.md | 1,099 | 인터페이스 명세 |
-| SDS_SEQUENCES.md | 733 | 시퀀스 다이어그램 |
-| SDS_TRACEABILITY.md | 365 | 요구사항 추적성 |
-| [한국어 버전] | ~4,500 | 번역본 |
+| 문서 | 목적 |
+|------|------|
+| `PRD.md` / `PRD.kr.md` | 제품 요구사항 |
+| `SRS.md` / `SRS.kr.md` | 소프트웨어 요구사항 |
+| `SDS.md` / `SDS.kr.md` | 설계 개요 |
+| `SDS_COMPONENTS.md` / `SDS_COMPONENTS.kr.md` | 컴포넌트 명세 |
+| `SDS_INTERFACES.md` / `SDS_INTERFACES.kr.md` | 인터페이스 명세 |
+| `SDS_SEQUENCES.md` / `SDS_SEQUENCES.kr.md` | 시퀀스 다이어그램 |
+| `SDS_TRACEABILITY.md` / `SDS_TRACEABILITY.kr.md` | 요구사항 추적성 |
+| `BENCHMARKS.md` / `BENCHMARKS.kr.md` | 벤치마크 개요 |
+| `performance/BASELINE.md` / `BASELINE.kr.md` | 측정된 최적화 베이스라인 (`PBR-PERF-001`) |
 
 ### A.2 참조 자료 (90,018바이트)
 
@@ -557,9 +553,11 @@ PACS Bridge 프로젝트는 Phase 0 (문서화)를 성공적으로 완료했습�
 | 버전 | 일자 | 작성자 | 변경사항 |
 |------|------|--------|----------|
 | 1.0.0 | 2025-12-07 | kcenon@naver.com | 초기 검증 보고서 (구현 전) |
+| 2.0.0 | 2026-02-07 | kcenon@naver.com | 구현 상태(Phase 1-5), 보안/TLS 완료 및 단계별 산출물 반영 |
+| 2.1.0 | 2026-12-21 | kcenon@naver.com | 영문/국문 보고서 동기화, FHIR 핸들러(`Subscription`) 및 `PBR-PERF-001` 반영 |
 
 ---
 
 *보고서 버전: 0.2.0.0*
-*생성일: 2025-12-07*
+*생성일: 2026-12-21*
 *검증자: kcenon@naver.com*
