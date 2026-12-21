@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-046"
+doc_title: "High Availability Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # High Availability Guide
 
 > **Version:** 0.2.0.0
@@ -21,6 +31,11 @@
 ### Overview
 
 PACS Bridge supports high availability deployments to ensure continuous operation of critical healthcare workflows.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/ha-failover-topology-dark.svg">
+  <img src="../assets/diagrams/ha-failover-topology.svg" alt="PACS Bridge high-availability topology with HAProxy/VIP failover, shared SQLite WAL queue, and Prometheus monitoring">
+</picture>
 
 ```
                          ┌─────────────────┐

@@ -1,8 +1,18 @@
+---
+doc_id: "PBR-GUID-033"
+doc_title: "Product Requirements Document - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Product Requirements Document - PACS Bridge
 
 > **Version:** 0.2.0.0
 > **Last Updated:** 2026-02-07
-> **Language:** **English** | [한국어](PRD_KO.md)
+> **Language:** **English** | [한국어](PRD.kr.md)
 
 ---
 
@@ -159,8 +169,8 @@ To provide a reliable, high-performance integration bridge that seamlessly conne
 | FR-2.2.1 | Support Patient resource | Should Have | 3 |
 | FR-2.2.2 | Support ServiceRequest (imaging orders) | Should Have | 3 |
 | FR-2.2.3 | Support ImagingStudy resource | Should Have | 3 |
-| FR-2.2.4 | Support DiagnosticReport resource | Should Have | 3 |
-| FR-2.2.5 | Support Task (worklist items) | Could Have | 4 |
+| FR-2.2.4 | Support DiagnosticReport resource (outbound EMR generation) | Should Have | 3 |
+| FR-2.2.5 | Support Subscription resource CRUD and search | Should Have | 3-4 |
 
 #### FR-2.3: Subscriptions
 | ID | Requirement | Priority | Phase |
@@ -343,6 +353,11 @@ To provide a reliable, high-performance integration bridge that seamlessly conne
 
 ## System Architecture Requirements
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/system-context-dark.svg">
+  <img src="assets/diagrams/system-context.svg" alt="PACS Bridge system context and integration boundaries">
+</picture>
+
 ### SAR-1: Component Architecture
 
 ```
@@ -449,10 +464,10 @@ To provide a reliable, high-performance integration bridge that seamlessly conne
 | Resource | Operations | Priority |
 |----------|------------|----------|
 | Patient | Read, Search | Should Have |
-| ServiceRequest | Read, Search, Create | Should Have |
+| ServiceRequest | Read, Search, Create, Update | Should Have |
 | ImagingStudy | Read, Search | Should Have |
-| DiagnosticReport | Read, Search | Should Have |
-| Task | Read, Search, Update | Could Have |
+| DiagnosticReport | Outbound generation & POST (EMR client) | Should Have |
+| Subscription | Read, Search, Create, Update, Delete | Should Have |
 
 ### PCR-3: IHE Integration Profile Conformance
 

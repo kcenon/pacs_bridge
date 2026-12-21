@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-051"
+doc_title: "PACS Bridge Monitoring"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # PACS Bridge Monitoring
 
 This directory contains monitoring configuration files for PACS Bridge.

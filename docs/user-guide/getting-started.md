@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-062"
+doc_title: "Getting Started with PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Getting Started with PACS Bridge
 
 > **Version:** 0.2.0.0
@@ -18,7 +28,12 @@
 
 ## Introduction
 
-PACS Bridge is a C++20 integration gateway that connects Hospital Information Systems (HIS) and Radiology Information Systems (RIS) with Picture Archiving and Communication Systems (PACS). It translates between HL7 v2.x/FHIR messaging protocols and DICOM services, enabling seamless workflow integration in radiology departments.
+PACS Bridge is a C++23 integration gateway that connects Hospital Information Systems (HIS) and Radiology Information Systems (RIS) with Picture Archiving and Communication Systems (PACS). It translates between HL7 v2.x/FHIR R4 messaging protocols and DICOM services, enabling seamless workflow integration in radiology departments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/ihe-swf-radiology-sequence-dark.svg">
+  <img src="../assets/diagrams/ihe-swf-radiology-sequence.svg" alt="IHE Scheduled Workflow sequence from ADT/ORM through MWL and MPPS">
+</picture>
 
 ### Key Features
 
@@ -76,10 +91,10 @@ PACS Bridge is a C++20 integration gateway that connects Hospital Information Sy
 
 | Resource | Operations |
 |----------|------------|
-| Patient | Read, Search, Create, Update |
+| Patient | Read, Search |
 | ServiceRequest | Read, Search, Create, Update |
 | ImagingStudy | Read, Search |
-| Task | Read, Search, Create, Update |
+| Subscription | Read, Search, Create, Update, Delete |
 
 #### DICOM Services
 
@@ -107,9 +122,9 @@ PACS Bridge is a C++20 integration gateway that connects Hospital Information Sy
 | Software | Version | Notes |
 |----------|---------|-------|
 | Operating System | Linux, macOS, Windows | Ubuntu 22.04+ recommended |
-| C++ Compiler | GCC 13+, Clang 14+, MSVC 2022+ | C++23 support required |
-| CMake | 3.20+ | Build system |
-| OpenSSL | 1.1+ | Optional, for TLS support |
+| C++ Compiler | GCC 13.0+, Clang 16.0+ (`libc++` on Linux), AppleClang 15.0+, MSVC 2022+ | C++23 support required |
+| CMake | 3.20+ (3.28+ for experimental C++20 modules) | Build system |
+| OpenSSL | 3.x | Optional, for TLS 1.2/1.3 support |
 
 ### Network Requirements
 

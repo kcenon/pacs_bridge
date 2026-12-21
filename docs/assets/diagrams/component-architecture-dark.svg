@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1098 575" width="1098" height="575" role="img" aria-label="PACS Bridge Module &amp; Namespace Architecture">
+  <title>PACS Bridge Module &amp; Namespace Architecture</title>
+  <defs>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#000000" flood-opacity="0.40"/>
+    </filter>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#818cf8"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#c084fc"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#fb7185"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect width="1098" height="575" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="24" y="34" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">PACS Bridge Module &amp; Namespace Architecture</text>
+  <text x="24" y="54" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#94a3b8">Header modules under include/pacs/bridge/ and CMake feature flags</text>
+  <g class="dg-pill">
+    <rect x="977.9" y="20" width="96.1" height="20" rx="10" fill="#0f172a" stroke="#60a5fa" stroke-width="1"/>
+    <text x="1025.9" y="33.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="600" fill="#dbeafe" text-anchor="middle">CMake Targets</text>
+  </g>
+  <g class="dg-pill">
+    <rect x="839.3" y="20" width="130.6" height="20" rx="10" fill="#0f172a" stroke="#2dd4bf" stroke-width="1"/>
+    <text x="904.6" y="33.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="600" fill="#ccfbf1" text-anchor="middle">include/pacs/bridge/</text>
+  </g>
+  <line x1="24" y1="66" x2="1074" y2="66" stroke="#334155" stroke-width="1"/>
+  <g class="dg-container">
+    <rect x="24" y="78" width="760" height="133" rx="10" fill="#172554" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M34,78 h740 a10,10 0 0 1 10,10 v18 h-760 v-18 a10,10 0 0 1 10,-10 z" fill="#1e3a8a" opacity="0.90"/>
+    <line x1="24" y1="106" x2="784" y2="106" stroke="#60a5fa" stroke-width="0.8" opacity="0.45"/>
+    <text x="38" y="96.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#dbeafe">Protocol &amp; Gateway Modules (protocol/hl7, mllp, fhir, emr)</text>
+  </g>
+  <g class="dg-card">
+    <rect x="38" y="116" width="236" height="81" rx="10" fill="#172554" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M48,116 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#1e3a8a" opacity="0.90"/>
+    <line x1="38" y1="144" x2="274" y2="144" stroke="#60a5fa" stroke-width="0.8" opacity="0.45"/>
+    <text x="52" y="134.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#dbeafe">protocol::hl7 (ON)</text>
+    <text x="52" y="160" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">hl7_message, hl7_parser</text>
+    <text x="52" y="176.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">adt/orm/siu_handler, oru_gen</text>
+  </g>
+  <g class="dg-card">
+    <rect x="286" y="116" width="236" height="81" rx="10" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M296,116 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#312e81" opacity="0.90"/>
+    <line x1="286" y1="144" x2="522" y2="144" stroke="#818cf8" stroke-width="0.8" opacity="0.45"/>
+    <text x="300" y="134.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e0e7ff">mllp (ON)</text>
+    <text x="300" y="160" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">mllp_server, mllp_client</text>
+    <text x="300" y="176.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">TLS + session management</text>
+  </g>
+  <g class="dg-card">
+    <rect x="534" y="116" width="236" height="81" rx="10" fill="#042f2e" stroke="#2dd4bf" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M544,116 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#115e59" opacity="0.90"/>
+    <line x1="534" y1="144" x2="770" y2="144" stroke="#2dd4bf" stroke-width="0.8" opacity="0.45"/>
+    <text x="548" y="134.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ccfbf1">fhir &amp; emr (FHIR=OFF def)</text>
+    <text x="548" y="160" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">4 non-templated handlers</text>
+    <text x="548" y="176.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">diagnostic_report_builder</text>
+  </g>
+  <path d="M 404 211 L 404 227" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <g class="dg-container">
+    <rect x="24" y="229" width="760" height="133" rx="10" fill="#022c22" stroke="#34d399" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M34,229 h740 a10,10 0 0 1 10,10 v18 h-760 v-18 a10,10 0 0 1 10,-10 z" fill="#065f46" opacity="0.90"/>
+    <line x1="24" y1="257" x2="784" y2="257" stroke="#34d399" stroke-width="0.8" opacity="0.45"/>
+    <text x="38" y="247.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#d1fae5">Translation, Workflow &amp; Routing Modules (mapping, workflow, router)</text>
+  </g>
+  <g class="dg-card">
+    <rect x="38" y="267" width="236" height="81" rx="10" fill="#022c22" stroke="#34d399" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M48,267 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#065f46" opacity="0.90"/>
+    <line x1="38" y1="295" x2="274" y2="295" stroke="#34d399" stroke-width="0.8" opacity="0.45"/>
+    <text x="52" y="285.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#d1fae5">mapping</text>
+    <text x="52" y="311" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">hl7_dicom_mapper</text>
+    <text x="52" y="327.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">dicom_hl7 &amp; fhir_dicom</text>
+  </g>
+  <g class="dg-card">
+    <rect x="286" y="267" width="236" height="81" rx="10" fill="#042f2e" stroke="#2dd4bf" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M296,267 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#115e59" opacity="0.90"/>
+    <line x1="286" y1="295" x2="522" y2="295" stroke="#2dd4bf" stroke-width="0.8" opacity="0.45"/>
+    <text x="300" y="285.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ccfbf1">workflow</text>
+    <text x="300" y="311" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">mpps_hl7_workflow</text>
+    <text x="300" y="327.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">IHE SWF step correlation</text>
+  </g>
+  <g class="dg-card">
+    <rect x="534" y="267" width="236" height="81" rx="10" fill="#271a03" stroke="#fbbf24" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M544,267 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#78350f" opacity="0.90"/>
+    <line x1="534" y1="295" x2="770" y2="295" stroke="#fbbf24" stroke-width="0.8" opacity="0.45"/>
+    <text x="548" y="285.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#fef3c7">router (SQLite)</text>
+    <text x="548" y="311" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">message_router + outbound</text>
+    <text x="548" y="327.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">queue_manager + sender</text>
+  </g>
+  <path d="M 404 362 L 404 378" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <g class="dg-container">
+    <rect x="24" y="380" width="760" height="133" rx="10" fill="#271a03" stroke="#fbbf24" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M34,380 h740 a10,10 0 0 1 10,10 v18 h-760 v-18 a10,10 0 0 1 10,-10 z" fill="#78350f" opacity="0.90"/>
+    <line x1="24" y1="408" x2="784" y2="408" stroke="#fbbf24" stroke-width="0.8" opacity="0.45"/>
+    <text x="38" y="398.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#fef3c7">PACS Adapter, Security, Performance &amp; Integration Modules</text>
+  </g>
+  <g class="dg-card">
+    <rect x="38" y="418" width="236" height="81" rx="10" fill="#022c22" stroke="#34d399" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M48,418 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#065f46" opacity="0.90"/>
+    <line x1="38" y1="446" x2="274" y2="446" stroke="#34d399" stroke-width="0.8" opacity="0.45"/>
+    <text x="52" y="436.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#d1fae5">pacs_adapter &amp; cache</text>
+    <text x="52" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">mwl_client, mpps_handler</text>
+    <text x="52" y="478.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">patient_cache</text>
+  </g>
+  <g class="dg-card">
+    <rect x="286" y="418" width="236" height="81" rx="10" fill="#2e1065" stroke="#c084fc" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M296,418 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#581c87" opacity="0.90"/>
+    <line x1="286" y1="446" x2="522" y2="446" stroke="#c084fc" stroke-width="0.8" opacity="0.45"/>
+    <text x="300" y="436.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#f3e8ff">config &amp; security</text>
+    <text x="300" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">bridge_config (YAML/JSON)</text>
+    <text x="300" y="478.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">tls_context, RBAC, audit</text>
+  </g>
+  <g class="dg-card">
+    <rect x="534" y="418" width="236" height="81" rx="10" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M544,418 h216 a10,10 0 0 1 10,10 v18 h-236 v-18 a10,10 0 0 1 10,-10 z" fill="#334155" opacity="0.90"/>
+    <line x1="534" y1="446" x2="770" y2="446" stroke="#94a3b8" stroke-width="0.8" opacity="0.45"/>
+    <text x="548" y="436.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#f1f5f9">performance &amp; monitoring</text>
+    <text x="548" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#cbd5e1">zero_copy_parser, obj_pool</text>
+    <text x="548" y="478.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#cbd5e1">health_server, trace_mgr</text>
+  </g>
+  <g class="dg-card">
+    <rect x="804" y="78" width="270" height="196.5" rx="10" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M814,78 h250 a10,10 0 0 1 10,10 v18 h-270 v-18 a10,10 0 0 1 10,-10 z" fill="#312e81" opacity="0.90"/>
+    <line x1="804" y1="106" x2="1074" y2="106" stroke="#818cf8" stroke-width="0.8" opacity="0.45"/>
+    <text x="818" y="96.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#e0e7ff">Build Options &amp; Targets</text>
+    <text x="818" y="122" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">Targets:</text>
+    <text x="818" y="138.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  pacs::bridge (static/shared)</text>
+    <text x="818" y="155" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  pacs_bridge_cli (pacs_bridge)</text>
+    <text x="818" y="171.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  pacs::bridge_modules (OFF)</text>
+    <text x="818" y="188" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">Default CMake Flags:</text>
+    <text x="818" y="204.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  BRIDGE_STANDALONE_BUILD=ON</text>
+    <text x="818" y="221" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  BRIDGE_BUILD_HL7=ON</text>
+    <text x="818" y="237.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  BRIDGE_BUILD_FHIR=OFF</text>
+    <text x="818" y="254" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#e2e8f0">  BRIDGE_ENABLE_TLS=ON</text>
+  </g>
+  <path d="M 784 249 L 802 249" fill="none" stroke="#818cf8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arrow-indigo)"/>
+  <g class="dg-edge-label">
+    <rect x="758.8" y="240" width="68.4" height="18" rx="4" fill="#1e293b" fill-opacity="0.95" stroke="#475569" stroke-width="0.9"/>
+    <text x="793" y="252.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="600" fill="#818cf8" text-anchor="middle">configures</text>
+  </g>
+  <g class="dg-legend">
+    <rect x="24" y="527" width="1050" height="32" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <line x1="40" y1="543" x2="66" y2="543" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+    <text x="74" y="546.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#cbd5e1">Module composition &amp; runtime delegation</text>
+    <line x1="312.2" y1="543" x2="338.2" y2="543" stroke="#818cf8" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrow-indigo)"/>
+    <text x="346.2" y="546.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#cbd5e1">CMake compile-time feature gating</text>
+  </g>
+</svg>

@@ -1,9 +1,19 @@
+---
+doc_id: "PBR-GUID-035"
+doc_title: "Software Design Specification - PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Software Design Specification - PACS Bridge
 
 > **Document ID:** PACS-BRIDGE-SDS-001
 > **Version:** 0.2.0.0
 > **Last Updated:** 2026-02-08
-> **Language:** **English** | [한국어](SDS_KO.md)
+> **Language:** **English** | [한국어](SDS.kr.md)
 > **Status:** Draft
 
 ---
@@ -178,6 +188,11 @@ PACS Bridge provides:
 
 ### 2.2 Layered Architecture
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/layered-architecture-dark.svg">
+  <img src="assets/diagrams/layered-architecture.svg" alt="PACS Bridge layered C++23 software architecture">
+</picture>
+
 PACS Bridge follows a strict layered architecture:
 
 ```
@@ -241,17 +256,17 @@ PACS Bridge follows a strict layered architecture:
 
 ### 3.3 Error Handling Strategy
 
-All public APIs return `common::Result<T>`:
+Core **C++23** APIs use `std::expected<T, error>`, while protocol and translation modules (`hl7`, `mapping`, `fhir`, `emr`) use `Result<T>` (`pacs::bridge::internal::Result<T>` via `internal/result_stub.h` in standalone mode, or `kcenon::common::Result<T>` in integrated mode). FHIR `resource_handler` methods return `resource_result<T>` (`std::variant<T, operation_outcome>`):
 
 ```cpp
 namespace pacs::bridge {
 
-// Error-handling pattern
-template<typename T>
-using Result = common::Result<T>;
+// Core C++23 API error propagation
+template<typename T, typename E>
+using expected_t = std::expected<T, E>;
 
-// Example usage
-Result<hl7_message> parse_message(std::string_view raw) {
+// Module Result<T> pattern (internal::result_stub or common_system)
+Result<hl7_message> parse_message(std::string_view raw);
     if (raw.empty()) {
         return Result<hl7_message>::err(-900, "Empty message");
     }
@@ -377,8 +392,8 @@ Result<hl7_message> parse_message(std::string_view raw) {
 | ID | Constraint | Rationale |
 |----|------------|-----------|
 | **C1** | Must use pacs_system v0.2.0+ for DICOM services | Core PACS dependency |
-| **C2** | Must use kcenon ecosystem only (no external libs) | Ecosystem consistency |
-| **C3** | C++20 standard required | Modern language features |
+| **C2** | Standalone by default (`BRIDGE_STANDALONE_BUILD=ON`); optional `kcenon` ecosystem integration | Deployment and build flexibility |
+| **C3** | **C++23** standard required (`cmake/CompilerFlags.cmake`, `std::expected`) | Modern language and error-handling features |
 | **C4** | Cross-platform (Linux, macOS, Windows) | Deployment flexibility |
 | **C5** | HL7 v2.3.1 to v2.9 compatibility | Legacy system support |
 

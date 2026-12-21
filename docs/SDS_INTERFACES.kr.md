@@ -1,7 +1,17 @@
+---
+doc_id: "PBR-GUID-038"
+doc_title: "SDS - 인터페이스 명세"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # SDS - 인터페이스 명세
 
 > **버전:** 0.2.0.0
-> **상위 문서:** [SDS_KO.md](SDS_KO.md)
+> **상위 문서:** [SDS.kr.md](SDS.kr.md)
 > **최종 수정일:** 2026-02-08
 
 ---
@@ -21,6 +31,11 @@
 ## 1. 개요
 
 ### 1.1 인터페이스 아키텍처
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/interface-hl7-fhir-dicom-dark.svg">
+  <img src="assets/diagrams/interface-hl7-fhir-dicom.svg" alt="HL7 v2.x, FHIR R4 및 DICOM 변환 파이프라인">
+</picture>
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -178,11 +193,13 @@
 │  │  리소스           │ 읽기 │ 검색 │ 생성 │ 업데이트 │ 삭제                 ││
 │  │  ─────────────────┼──────┼──────┼──────┼──────────┼─────                 ││
 │  │  Patient          │  ✓   │  ✓   │  ✗   │    ✗     │  ✗                  ││
-│  │  ServiceRequest   │  ✓   │  ✓   │  ✓   │    ✓     │  ✓                  ││
+│  │  ServiceRequest   │  ✓   │  ✓   │  ✓   │    ✓     │  ✗                  ││
 │  │  ImagingStudy     │  ✓   │  ✓   │  ✗   │    ✗     │  ✗                  ││
-│  │  DiagnosticReport │  ✓   │  ✓   │  ✗   │    ✗     │  ✗                  ││
-│  │  Task             │  ✓   │  ✓   │  ✓   │    ✓     │  ✗                  ││
+│  │  Subscription     │  ✓   │  ✓   │  ✓   │    ✓     │  ✓                  ││
+│  │  DiagnosticReport*│  ✗   │  ✗   │  ✗   │    ✗     │  ✗                  ││
 │  │                                                                          ││
+│  │  * DiagnosticReport는 emr::diagnostic_report_builder 및                  ││
+│  │    emr::fhir_result_poster를 통한 아웃바운드 전용 리소스입니다.          ││
 │  └─────────────────────────────────────────────────────────────────────────┘│
 │                                                                              │
 │  ┌─────────────────────────────────────────────────────────────────────────┐│
@@ -196,13 +213,15 @@
 │  │  GET    /fhir/ServiceRequest?patient=xx 오더 검색                       ││
 │  │  POST   /fhir/ServiceRequest            오더 생성                       ││
 │  │  PUT    /fhir/ServiceRequest/{id}       오더 업데이트                   ││
-│  │  DELETE /fhir/ServiceRequest/{id}       오더 취소                       ││
 │  │                                                                          ││
 │  │  GET    /fhir/ImagingStudy/{id}         검사 읽기                       ││
 │  │  GET    /fhir/ImagingStudy?patient=xx   검사 검색                       ││
 │  │                                                                          ││
-│  │  GET    /fhir/DiagnosticReport/{id}     리포트 읽기                     ││
-│  │  GET    /fhir/DiagnosticReport?study=xx 리포트 검색                     ││
+│  │  GET    /fhir/Subscription/{id}         구독 읽기                       ││
+│  │  GET    /fhir/Subscription?status=xx    구독 검색                       ││
+│  │  POST   /fhir/Subscription              구독 생성                       ││
+│  │  PUT    /fhir/Subscription/{id}         구독 업데이트                   ││
+│  │  DELETE /fhir/Subscription/{id}         구독 삭제                       ││
 │  │                                                                          ││
 │  │  GET    /fhir/metadata                  Capability Statement            ││
 │  │                                                                          ││
@@ -213,19 +232,19 @@
 │  ├─────────────────────────────────────────────────────────────────────────┤│
 │  │                                                                          ││
 │  │  Patient:                                                                ││
-│  │    • _id, identifier, name, birthdate, gender                           ││
+│  │    • _id, identifier, name, birthdate                                    ││
 │  │                                                                          ││
 │  │  ServiceRequest:                                                         ││
-│  │    • _id, patient, status, intent, authored, requester                  ││
+│  │    • _id, patient, status, code                                          ││
 │  │                                                                          ││
 │  │  ImagingStudy:                                                           ││
-│  │    • _id, patient, status, started, modality, identifier               ││
+│  │    • _id, patient, identifier, status                                    ││
 │  │                                                                          ││
-│  │  DiagnosticReport:                                                       ││
-│  │    • _id, patient, status, issued, result                               ││
+│  │  Subscription:                                                           ││
+│  │    • _id, status, criteria                                               ││
 │  │                                                                          ││
 │  │  공통:                                                                   ││
-│  │    • _count (페이지네이션), _sort, _include                             ││
+│  │    • _count, _offset (페이지네이션)                                      ││
 │  │                                                                          ││
 │  └─────────────────────────────────────────────────────────────────────────┘│
 │                                                                              │
@@ -752,16 +771,20 @@ private:
 
 ## 5. 에코시스템 통합 인터페이스
 
-### INT-ECO-001: Result<T> 패턴
+### INT-ECO-001: 에러 처리 (`std::expected` 및 `Result<T>`)
 
-**추적 대상:** common_system 통합
+**추적 대상:** C++23 독립형 / `common_system` 통합
 
 ```cpp
 namespace pacs::bridge {
 
-// 오류 처리를 위해 common_system Result<T> 사용
+// 핵심 C++23 모듈(mllp, router, pacs_adapter, bridge_server)은 std::expected<T, error> 사용
+// 프로토콜/변환 모듈(hl7, mapping, fhir, emr)은 Result<T> 사용:
+// - pacs::bridge::internal::Result<T> (독립형: include/pacs/bridge/internal/result_stub.h)
+// - kcenon::common::Result<T> (통합 모드: BRIDGE_STANDALONE_BUILD=OFF)
+// FHIR resource_handler 메서드는 resource_result<T> = std::variant<T, operation_outcome> 반환
 template<typename T>
-using Result = common::Result<T>;
+using Result = internal::Result<T>;
 
 /**
  * @brief 오류 생성 헬퍼

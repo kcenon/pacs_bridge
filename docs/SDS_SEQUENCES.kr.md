@@ -1,7 +1,17 @@
+---
+doc_id: "PBR-GUID-040"
+doc_title: "SDS - 시퀀스 다이어그램"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # SDS - 시퀀스 다이어그램
 
 > **버전:** 0.2.0.0
-> **상위 문서:** [SDS_KO.md](SDS_KO.md)
+> **상위 문서:** [SDS.kr.md](SDS.kr.md)
 > **최종 수정일:** 2026-02-08
 
 ---
@@ -661,6 +671,11 @@
 ### SEQ-013: 완전한 IHE SWF 시퀀스
 
 **추적 대상:** PCR-3, IHE SWF 프로파일
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/ihe-swf-radiology-sequence-dark.svg">
+  <img src="assets/diagrams/ihe-swf-radiology-sequence.svg" alt="HIS, PACS Bridge, pacs_system 및 모달리티 간 완전한 IHE SWF 시퀀스">
+</picture>
 
 ```
 ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐

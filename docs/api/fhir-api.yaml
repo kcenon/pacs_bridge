@@ -5,10 +5,12 @@ info:
     FHIR R4 REST API for PACS Bridge integration with modern EHR systems.
 
     This API provides access to radiology workflow resources including:
-    - Patient demographics
-    - ServiceRequest (imaging orders)
-    - ImagingStudy results
-    - Task management
+    - Patient demographics (read, search)
+    - ServiceRequest (imaging orders: read, search, create, update)
+    - ImagingStudy metadata (read, search)
+    - Subscription notifications (read, search, create, update, delete)
+
+    Default server `base_path` is `/fhir` (configurable, e.g., `/fhir/r4`).
 
     ## Authentication
 
@@ -21,7 +23,7 @@ info:
 
     This API conforms to FHIR R4 (4.0.1) specification.
 
-  version: 1.0.0
+  version: 0.2.0.0
   contact:
     name: PACS Bridge Team
     url: https://github.com/kcenon/pacs_bridge
@@ -70,14 +72,9 @@ paths:
           description: Patient identifier (MRN)
           schema:
             type: string
-        - name: family
+        - name: name
           in: query
-          description: Family name
-          schema:
-            type: string
-        - name: given
-          in: query
-          description: Given name
+          description: Patient name (family or given match)
           schema:
             type: string
         - name: birthdate
@@ -86,12 +83,6 @@ paths:
           schema:
             type: string
             format: date
-        - name: gender
-          in: query
-          description: Gender
-          schema:
-            type: string
-            enum: [male, female, other, unknown]
         - name: _count
           in: query
           description: Number of results per page
@@ -117,36 +108,6 @@ paths:
             application/fhir+json:
               schema:
                 $ref: '#/components/schemas/OperationOutcome'
-    post:
-      summary: Create patient
-      description: Create a new patient resource
-      operationId: createPatient
-      tags:
-        - Patient
-      requestBody:
-        required: true
-        content:
-          application/fhir+json:
-            schema:
-              $ref: '#/components/schemas/Patient'
-      responses:
-        '201':
-          description: Patient created
-          headers:
-            Location:
-              description: URL of the created resource
-              schema:
-                type: string
-          content:
-            application/fhir+json:
-              schema:
-                $ref: '#/components/schemas/Patient'
-        '400':
-          description: Invalid resource
-          content:
-            application/fhir+json:
-              schema:
-                $ref: '#/components/schemas/OperationOutcome'
 
   /Patient/{id}:
     get:
@@ -165,38 +126,6 @@ paths:
       responses:
         '200':
           description: Patient resource
-          content:
-            application/fhir+json:
-              schema:
-                $ref: '#/components/schemas/Patient'
-        '404':
-          description: Patient not found
-          content:
-            application/fhir+json:
-              schema:
-                $ref: '#/components/schemas/OperationOutcome'
-    put:
-      summary: Update patient
-      description: Update an existing patient resource
-      operationId: updatePatient
-      tags:
-        - Patient
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Patient resource ID
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/fhir+json:
-            schema:
-              $ref: '#/components/schemas/Patient'
-      responses:
-        '200':
-          description: Patient updated
           content:
             application/fhir+json:
               schema:
@@ -422,33 +351,28 @@ paths:
               schema:
                 $ref: '#/components/schemas/OperationOutcome'
 
-  /Task:
+  /Subscription:
     get:
-      summary: Search tasks
-      description: Search for workflow tasks
-      operationId: searchTasks
+      summary: Search subscriptions
+      description: Search for active or configured FHIR subscriptions
+      operationId: searchSubscriptions
       tags:
-        - Task
+        - Subscription
       parameters:
         - name: _id
           in: query
           description: Resource ID
           schema:
             type: string
-        - name: patient
-          in: query
-          description: Patient reference
-          schema:
-            type: string
         - name: status
           in: query
-          description: Task status
+          description: Subscription status
           schema:
             type: string
-            enum: [draft, requested, received, accepted, rejected, ready, cancelled, in-progress, on-hold, failed, completed, entered-in-error]
-        - name: focus
+            enum: [requested, active, error, off]
+        - name: criteria
           in: query
-          description: Related resource reference
+          description: Subscription criteria filter expression
           schema:
             type: string
         - name: _count
@@ -465,20 +389,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/Bundle'
     post:
-      summary: Create task
-      description: Create a new workflow task
-      operationId: createTask
+      summary: Create subscription
+      description: Register a new event notification subscription
+      operationId: createSubscription
       tags:
-        - Task
+        - Subscription
       requestBody:
         required: true
         content:
           application/fhir+json:
             schema:
-              $ref: '#/components/schemas/Task'
+              $ref: '#/components/schemas/Subscription'
       responses:
         '201':
-          description: Task created
+          description: Subscription created
           headers:
             Location:
               description: URL of the created resource
@@ -487,46 +411,46 @@ paths:
           content:
             application/fhir+json:
               schema:
-                $ref: '#/components/schemas/Task'
+                $ref: '#/components/schemas/Subscription'
 
-  /Task/{id}:
+  /Subscription/{id}:
     get:
-      summary: Read task
-      description: Read a task by ID
-      operationId: readTask
+      summary: Read subscription
+      description: Read a subscription by ID
+      operationId: readSubscription
       tags:
-        - Task
+        - Subscription
       parameters:
         - name: id
           in: path
           required: true
-          description: Task resource ID
+          description: Subscription resource ID
           schema:
             type: string
       responses:
         '200':
-          description: Task resource
+          description: Subscription resource
           content:
             application/fhir+json:
               schema:
-                $ref: '#/components/schemas/Task'
+                $ref: '#/components/schemas/Subscription'
         '404':
-          description: Task not found
+          description: Subscription not found
           content:
             application/fhir+json:
               schema:
                 $ref: '#/components/schemas/OperationOutcome'
     put:
-      summary: Update task
-      description: Update an existing task
-      operationId: updateTask
+      summary: Update subscription
+      description: Update an existing subscription
+      operationId: updateSubscription
       tags:
-        - Task
+        - Subscription
       parameters:
         - name: id
           in: path
           required: true
-          description: Task resource ID
+          description: Subscription resource ID
           schema:
             type: string
       requestBody:
@@ -534,14 +458,36 @@ paths:
         content:
           application/fhir+json:
             schema:
-              $ref: '#/components/schemas/Task'
+              $ref: '#/components/schemas/Subscription'
       responses:
         '200':
-          description: Task updated
+          description: Subscription updated
           content:
             application/fhir+json:
               schema:
-                $ref: '#/components/schemas/Task'
+                $ref: '#/components/schemas/Subscription'
+    delete:
+      summary: Delete subscription
+      description: Delete an existing subscription by ID
+      operationId: deleteSubscription
+      tags:
+        - Subscription
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Subscription resource ID
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Subscription deleted
+        '404':
+          description: Subscription not found
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
 
 components:
   securitySchemes:
@@ -867,58 +813,59 @@ components:
         numberOfSeries: 3
         numberOfInstances: 150
 
-    Task:
+    Subscription:
       type: object
       required:
         - resourceType
         - status
-        - intent
+        - criteria
+        - reason
+        - channel
       properties:
         resourceType:
           type: string
-          enum: [Task]
+          enum: [Subscription]
         id:
           type: string
         status:
           type: string
-          enum: [draft, requested, received, accepted, rejected, ready, cancelled, in-progress, on-hold, failed, completed, entered-in-error]
-        intent:
+          enum: [requested, active, error, off]
+        criteria:
           type: string
-          enum: [unknown, proposal, plan, order, original-order, reflex-order, filler-order, instance-order, option]
-        focus:
-          type: object
-          properties:
-            reference:
-              type: string
-        for:
-          type: object
-          properties:
-            reference:
-              type: string
-        executionPeriod:
-          type: object
-          properties:
-            start:
-              type: string
-              format: date-time
-            end:
-              type: string
-              format: date-time
-        lastModified:
+        reason:
+          type: string
+        end:
           type: string
           format: date-time
+        error:
+          type: string
+        channel:
+          type: object
+          required:
+            - type
+          properties:
+            type:
+              type: string
+              enum: [rest-hook, websocket, email, sms, message]
+            endpoint:
+              type: string
+              format: uri
+            payload:
+              type: string
+            header:
+              type: array
+              items:
+                type: string
       example:
-        resourceType: Task
-        id: "task-001"
-        status: in-progress
-        intent: order
-        focus:
-          reference: "ServiceRequest/order-001"
-        for:
-          reference: "Patient/12345"
-        executionPeriod:
-          start: "2025-12-10T13:00:00Z"
-        lastModified: "2025-12-10T13:00:00Z"
+        resourceType: Subscription
+        id: "sub-001"
+        status: active
+        reason: "Notify RIS on completed imaging studies"
+        criteria: "ImagingStudy?status=available"
+        channel:
+          type: rest-hook
+          endpoint: "https://ris.hospital.local/fhir/notify"
+          payload: "application/fhir+json"
 
     OperationOutcome:
       type: object
@@ -973,5 +920,5 @@ tags:
     description: Imaging orders
   - name: ImagingStudy
     description: Imaging study results
-  - name: Task
-    description: Workflow tasks
+  - name: Subscription
+    description: Event subscriptions and notifications

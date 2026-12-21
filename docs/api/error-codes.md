@@ -1,6 +1,16 @@
+---
+doc_id: "PBR-API-001"
+doc_title: "Error Codes Reference"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "API"
+---
+
 # Error Codes Reference
 
-> **Version:** 0.3.0.0
+> **Version:** 0.2.0.0
 > **Last Updated:** 2026-02-08
 
 ---
@@ -37,7 +47,7 @@
 
 PACS Bridge uses C++ `enum class` types with **negative integer values** for
 internal error codes. Each module defines its own strongly-typed error enum that
-is returned via `std::expected<T, error>` or the `Result<T>` alias.
+is returned via `std::expected<T, error>` (C++23 core modules) or `Result<T>` (`pacs::bridge::internal::Result<T>` via `result_stub.h` in standalone mode / `kcenon::common::Result<T>` in integrated mode; FHIR handlers return `resource_result<T>`).
 
 ```cpp
 // Example: workflow_error from workflow/mpps_hl7_workflow.h
@@ -57,7 +67,7 @@ enum class workflow_error : int {
 | Sign | Negative integers |
 | Overall range | -700 to -1124 |
 | Conversion | `to_error_code(e)` returns `int`, `to_string(e)` returns description |
-| Transport | Returned via `std::expected<T, xxx_error>` or `Result<T>` |
+| Transport | Returned via `std::expected<T, xxx_error>` (`Result<T>` in `hl7`/`mapping`/`fhir`/`emr`) |
 
 ### Error Response Format (External APIs)
 
