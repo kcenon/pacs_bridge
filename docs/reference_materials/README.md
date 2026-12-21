@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-060"
+doc_title: "Reference Materials for PACS Bridge"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Reference Materials for PACS Bridge
 
 This directory contains reference documentation for healthcare integration standards used in the PACS Bridge project.

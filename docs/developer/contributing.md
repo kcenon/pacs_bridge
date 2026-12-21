@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-048"
+doc_title: "Contributing Guidelines"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Contributing Guidelines
 
 > **Version:** 0.2.0.0
@@ -44,7 +54,7 @@ Thank you for your interest in contributing to PACS Bridge! This document provid
 
 | Software | Version | Notes |
 |----------|---------|-------|
-| C++ Compiler | GCC 13+, Clang 14+, MSVC 2022+ | C++23 support required |
+| C++ Compiler | GCC 13.0+, Clang 16.0+ (`libc++`), AppleClang 15.0+, MSVC 2022+ | C++23 support required |
 | CMake | 3.20+ | Build system |
 | Git | Latest | Version control |
 | vcpkg | Latest | Package management (optional for standalone builds) |
@@ -558,7 +568,7 @@ Template:
 
 - OS: Ubuntu 22.04
 - Compiler: GCC 13.1
-- PACS Bridge Version: 1.0.0
+- PACS Bridge Version: 0.2.0.0
 
 ## Steps to Reproduce
 

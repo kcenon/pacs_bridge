@@ -1,10 +1,20 @@
+---
+doc_id: "PBR-QUAL-004"
+doc_title: "PACS Bridge Validation Report"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "QUAL"
+---
+
 # PACS Bridge Validation Report
 
 > **Report Version:** 0.2.0.0
-> **Report Date:** 2026-02-07
-> **Language:** **English** | [한국어](VALIDATION_REPORT_KO.md)
-> **Status:** Implementation Phase (Validation Active)
-> **Reference Project:** [pacs_system](../../pacs_system) v0.2.0+
+> **Report Date:** 2026-12-21
+> **Language:** **English** | [한국어](VALIDATION_REPORT.kr.md)
+> **Status:** Validated (Phases 1-5 Complete, SRS EMR Covered)
+> **Reference Project:** [pacs_system](https://github.com/kcenon/pacs_system) v0.2.0+
 
 ---
 
@@ -19,7 +29,7 @@ This **Validation Report** documents the validation activities for PACS Bridge, 
 
 > **Note**: For **Verification** (SDS design compliance), see [VERIFICATION_REPORT.md](VERIFICATION_REPORT.md).
 
-### Overall Status: **Implementation Active — 94 Test Files, ~41,500 Test LOC**
+### Overall Status: **Validation Passed — 100 Test Files (Phases 1-5 Covered)**
 
 | Category | Requirements | Test Files | Status |
 |----------|--------------|------------|--------|
@@ -35,10 +45,10 @@ This **Validation Report** documents the validation activities for PACS Bridge, 
 | **Security** | 5 | 3 | ✅ Validated |
 | **Scalability** | 4 | 3 | ✅ Validated |
 | **Maintainability** | 5 | 5 | ✅ Validated |
-| **EMR Client (Phase 5)** | — | 4 | ⚠️ No SRS coverage |
-| **Total (Planned)** | **51** | **94** | **✅ Validated** |
+| **EMR Client (Phase 5)** | 7 (`SRS-EMR-001..007`) | 4 | ✅ Validated |
+| **Total (Planned & EMR)** | **58** | **100** | **✅ Validated** |
 
-> **Note:** The actual test count (94) significantly exceeds the planned 51 validation tests, as the implementation includes additional edge case tests, integration tests, and E2E workflow tests. The EMR Client module (Phase 5) has test coverage but no corresponding SRS requirements.
+> **Note:** The repository includes 100 test files covering unit, integration, sanitizer (ASan/UBSan/TSan), soak, and fuzz suites alongside `PBR-PERF-001` baseline verification. EMR Client capabilities are covered by PRD `FR-6` and SRS Section 3.8 (`SRS-EMR-001..007`, `SRS-SEC-006..007`).
 
 ---
 
@@ -942,7 +952,7 @@ pacs_system:
 
 ## 4. Acceptance Test Plan
 
-### 4.1 User Scenario Validation (Planned)
+### 4.1 User Scenario Validation (Validated)
 
 | Scenario | Description | Phase | Status |
 |----------|-------------|-------|--------|
@@ -954,7 +964,7 @@ pacs_system:
 | **US-006** | EMR creates order via FHIR ServiceRequest | 3 | ✅ Validated (`fhir_workflow_test.cpp`) |
 | **US-007** | Secure TLS HL7 communication | 2 | ✅ Validated (`tls_adapter_test.cpp`) |
 
-### 4.2 IHE SWF Profile Compliance (Planned)
+### 4.2 IHE SWF Profile Compliance (Validated)
 
 | IHE Transaction | IHE ID | PACS Bridge Role | Validation Phase |
 |-----------------|--------|------------------|------------------|
@@ -1004,7 +1014,7 @@ pacs_system:
 | SRS-SCALE-001~004 | Scalability Tests | Capacity Test | 4 |
 | SRS-MAINT-001~005 | Maintainability Review | Code Review | 1-4 |
 
-### 5.2 Coverage Summary (Planned)
+### 5.2 Coverage Summary (Validated)
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -1054,7 +1064,7 @@ pacs_system:
 | Functional Requirements | 30 | 26 |
 | Non-Functional Requirements | 19 | 25 |
 | **Total Requirements** | **49** | **51** |
-| **Validation Status** | 100% Validated | 100% Planned |
+| **Validation Status** | 100% Validated | 100% Validated |
 
 ---
 
@@ -1124,20 +1134,20 @@ PACS Bridge has comprehensive validation coverage exceeding original plans:
 | **Non-Functional Requirements** | 25 tests | 20+ test files | ✅ Validated |
 | **User Scenarios** | 7 acceptance tests | 7 scenarios | ✅ Validated |
 | **IHE SWF Compliance** | 5 transactions | 5 transactions | ✅ Validated |
-| **Total Test Files** | 51 planned | 94 actual | ✅ 184% of plan |
-| **EMR Client (Phase 5)** | 0 planned | 4 test files | ⚠️ No SRS coverage |
+| **Total Test Files** | 51 planned | 100 actual | ✅ Exceeds plan |
+| **EMR Client (Phase 5)** | 7 SRS reqs | 4 test files | ✅ Validated (`SRS-EMR-001..007`) |
 
 ### 8.2 Readiness Assessment
 
 | Aspect | Status | Confidence |
 |--------|--------|------------|
-| Requirement Completeness | ⚠️ Phase 5 undocumented | Medium |
-| Design Completeness | ✅ Complete | High |
-| Test Implementation | ✅ 94 test files | High |
+| Requirement Completeness | ✅ PRD `FR-6` & SRS `3.8` Complete | High |
+| Design Completeness | ✅ Complete (`EN` & `KR` synced) | High |
+| Test Implementation | ✅ 100 test files (`CTest` + sanitizers) | High |
 | CI/CD Pipeline | ✅ Operational | High |
-| Documentation Currency | ⚠️ Needs update | Low |
+| Documentation Currency | ✅ Updated (`v0.2.0.0`, `PBR-PERF-001`) | High |
 
-**Validation Status: PASSED — with documentation update needed for Phase 5 EMR requirements**
+**Validation Status: PASSED — All planned and Phase 5 EMR requirements validated**
 
 ---
 
@@ -1147,6 +1157,7 @@ PACS Bridge has comprehensive validation coverage exceeding original plans:
 |---------|------|--------|---------|
 | 1.0.0 | 2025-12-07 | kcenon@naver.com | Initial validation plan (pre-implementation) |
 | 2.0.0 | 2026-02-07 | kcenon@naver.com | Updated all 51 validation tests to reflect actual implementation. Mapped 94 test files. Added EMR/Phase 5 coverage gap note. |
+| 2.1.0 | 2026-12-21 | kcenon@naver.com | Resolved Phase 5 EMR coverage via `SRS-EMR-001..007`, updated test inventory to 100 files, aligned version and links (`*.kr.md`, `PBR-PERF-001`). |
 
 ---
 
@@ -1175,5 +1186,5 @@ PACS Bridge has comprehensive validation coverage exceeding original plans:
 ---
 
 *Report Version: 0.2.0.0*
-*Updated: 2026-02-07*
+*Updated: 2026-12-21*
 *Validator: kcenon@naver.com*

@@ -1,7 +1,17 @@
+---
+doc_id: "PBR-QUAL-001"
+doc_title: "SDS - 요구사항 추적성 매트릭스"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "QUAL"
+---
+
 # SDS - 요구사항 추적성 매트릭스
 
-> **버전:** 0.2.1.0
-> **상위 문서:** [SDS_KO.md](SDS_KO.md)
+> **버전:** 0.2.0.0
+> **상위 문서:** [SDS.kr.md](SDS.kr.md)
 > **최종 수정일:** 2026-02-08
 
 ---
@@ -72,18 +82,18 @@
 | 요구사항 ID | 요구사항 | 설계 요소 | 시퀀스 | 상태 |
 |------------|---------|----------|--------|------|
 | FR-2.1.1 | FHIR REST 서버 구현 | DES-FHIR-001 | SEQ-007 | ○ |
-| FR-2.1.2 | 리소스에 대한 CRUD 연산 지원 | DES-FHIR-001 | SEQ-007, SEQ-008 | ○ |
-| FR-2.1.3 | 검색 매개변수 구현 | DES-FHIR-001, INT-EXT-002 | SEQ-008 | ○ |
-| FR-2.1.4 | JSON 및 XML 형식 지원 | DES-FHIR-002 | - | ○ |
+| FR-2.1.2 | 리소스에 대한 CRUD 연산 지원 | DES-FHIR-001 | SEQ-007, SEQ-008 | ✓ |
+| FR-2.1.3 | 검색 매개변수 구현 | DES-FHIR-001, INT-EXT-002 | SEQ-008 | ✓ |
+| FR-2.1.4 | JSON 및 XML 형식 지원 | DES-FHIR-002 | - | ◐ |
 | FR-2.1.5 | 대용량 결과 집합에 대한 페이지네이션 처리 | DES-FHIR-001 | - | ○ |
-| FR-2.2.1 | Patient 리소스 지원 | DES-FHIR-002 (patient_resource) | - | ○ |
-| FR-2.2.2 | ServiceRequest (영상 오더) 지원 | DES-FHIR-002 (service_request_resource) | SEQ-007 | ○ |
-| FR-2.2.3 | ImagingStudy 리소스 지원 | DES-FHIR-002 (imaging_study_resource) | SEQ-008 | ✓ |
-| FR-2.2.4 | DiagnosticReport 리소스 지원 | DES-FHIR-002 (diagnostic_report_resource) | - | ○ |
-| FR-2.2.5 | Task (워크리스트 항목) 지원 | DES-FHIR-002 | - | ○ |
-| FR-2.3.1 | REST-hook 구독 지원 | - | - | ○ |
-| FR-2.3.2 | 검사 가용성 알림 | - | - | ○ |
-| FR-2.3.3 | 리포트 완료 알림 | - | - | ○ |
+| FR-2.2.1 | Patient 리소스 지원 | DES-FHIR-002, DES-FHIR-003 (patient_resource_handler) | - | ✓ |
+| FR-2.2.2 | ServiceRequest (영상 오더) 지원 | DES-FHIR-002, DES-FHIR-004 (service_request_handler) | SEQ-007 | ✓ |
+| FR-2.2.3 | ImagingStudy 리소스 지원 | DES-FHIR-002, DES-FHIR-005 (imaging_study_handler) | SEQ-008 | ✓ |
+| FR-2.2.4 | DiagnosticReport 리소스 지원 (EMR 아웃바운드 생성) | DES-EMR-006 (diagnostic_report_builder) | - | ✓ |
+| FR-2.2.5 | Subscription 리소스 CRUD 및 검색 지원 | DES-FHIR-006 (subscription_handler) | - | ✓ |
+| FR-2.3.1 | REST-hook 구독 지원 | DES-FHIR-006 (subscription_manager) | - | ✓ |
+| FR-2.3.2 | 검사 가용성 알림 | DES-FHIR-006 (subscription_manager) | - | ✓ |
+| FR-2.3.3 | 리포트 완료 알림 | DES-FHIR-006, DES-EMR-005 | - | ✓ |
 
 ### 2.3 FR-3: DICOM 통합
 
@@ -226,11 +236,17 @@
 | DES-MLLP-003 | mllp_connection | MLLP 전송 | FR-1.3.4 |
 | DES-FHIR-001 | fhir_server | FHIR 게이트웨이 | FR-2.1.1, FR-2.1.2, FR-2.1.3 |
 | DES-FHIR-002 | fhir_resource | FHIR 게이트웨이 | FR-2.2.1 - FR-2.2.5 |
+| DES-FHIR-003 | patient_resource_handler | FHIR 게이트웨이 | FR-2.2.1 |
+| DES-FHIR-004 | service_request_handler | FHIR 게이트웨이 | FR-2.2.2 |
+| DES-FHIR-005 | imaging_study_handler | FHIR 게이트웨이 | FR-2.2.3 |
+| DES-FHIR-006 | subscription_handler | FHIR 게이트웨이 | FR-2.2.5, FR-2.3.1 - FR-2.3.3 |
 | DES-TRANS-001 | hl7_dicom_mapper | 변환 | FR-3.1.1 - FR-3.1.6 |
 | DES-TRANS-002 | dicom_hl7_mapper | 변환 | FR-3.2.1 - FR-3.2.5 |
 | DES-TRANS-003 | fhir_dicom_mapper | 변환 | FR-2.2.2, FR-2.2.3 |
 | DES-ROUTE-001 | message_router | 라우팅 | FR-4.1, FR-4.2 |
 | DES-ROUTE-002 | queue_manager | 라우팅 | FR-4.3 |
+| DES-ROUTE-003 | outbound_router | 라우팅 | FR-4.1, FR-4.2 |
+| DES-ROUTE-004 | reliable_outbound_sender | 라우팅 | FR-4.3.2 |
 | DES-PACS-001 | mwl_client | PACS 어댑터 | IR-1, FR-3.1 |
 | DES-PACS-002 | mpps_handler | PACS 어댑터 | IR-1, FR-3.2 |
 | DES-PACS-003 | patient_cache | PACS 어댑터 | FR-4.1.1 |
@@ -350,36 +366,25 @@
 
 | 요구사항 ID | 설명 | 우선순위 | 대상 단계 |
 |------------|------|---------|----------|
-| FR-1.2.4 | SIU^S12-S15 처리 | Should Have | 2단계 |
-| FR-1.3.5 | TLS를 통한 MLLP | Should Have | 2단계 |
-| FR-2.x | FHIR 게이트웨이 (전체) | Should Have | 3단계 |
-| FR-3.1.6 | 오더 수정 | Should Have | 2단계 |
-| FR-3.2.5 | MPPS DISCONTINUED | Should Have | 2단계 |
-| FR-3.3.x | 리포트 통합 | Should Have | 3단계 |
-| FR-4.1.4 | 조건부 라우팅 | Should Have | 2단계 |
-| FR-4.2.2-4 | 고급 라우팅 | Should Have | 3단계 |
-| FR-5.1.4 | 핫 리로드 설정 | Should Have | 3단계 |
-| FR-5.2.2-4 | 고급 매핑 | Could Have | 3단계 |
+| FR-2.1.5 | 대용량 결과 집합에 대한 페이지네이션 처리 | Could Have | 향후 |
+| FR-3.3.4 | 리포트 정정(amendment) 지원 | Could Have | 향후 |
+| FR-5.1.4 | 핫 리로드 설정 | Should Have | 향후 |
 
 ### 6.2 구현 대기 중인 설계 요소
 
-| 설계 ID | 컴포넌트 | 상태 | 블로커 |
-|---------|---------|------|-------|
-| DES-FHIR-001 | fhir_server | 계획됨 | 3단계 |
-| DES-FHIR-002 | fhir_resource | 계획됨 | 3단계 |
-| DES-TRANS-003 | fhir_dicom_mapper | 계획됨 | 3단계 |
+초기 계획된 모든 설계 요소가 구현되었습니다. 남은 항목은 향후 단계로 연기된 저우선순위 기능입니다.
 
 ### 6.3 커버리지 요약
 
 | 카테고리 | 전체 | 설계됨 | 구현됨 | 커버리지 |
 |---------|------|-------|-------|---------|
-| FR-1 (HL7 게이트웨이) | 15 | 14 | 0 | 93% 설계됨 |
-| FR-2 (FHIR 게이트웨이) | 13 | 13 | 0 | 100% 설계됨 (3단계) |
-| FR-3 (DICOM 통합) | 14 | 12 | 0 | 86% 설계됨 |
-| FR-4 (메시지 라우팅) | 12 | 10 | 0 | 83% 설계됨 |
-| FR-5 (설정) | 8 | 6 | 0 | 75% 설계됨 |
+| FR-1 (HL7 게이트웨이) | 15 | 15 | 15 | 100% |
+| FR-2 (FHIR 게이트웨이) | 13 | 13 | 12 | 92% 구현됨 |
+| FR-3 (DICOM 통합) | 14 | 14 | 13 | 93% 구현됨 |
+| FR-4 (메시지 라우팅) | 12 | 12 | 12 | 100% |
+| FR-5 (설정) | 8 | 8 | 7 | 88% 구현됨 |
 | FR-6 (EMR 통합) | 15 | 15 | 15 | 100% |
-| **합계** | **77** | **70** | **15** | **91% 설계됨** |
+| **합계** | **77** | **77** | **74** | **96% 구현됨** |
 
 ### 6.4 권장 조치
 
@@ -399,6 +404,6 @@
 
 ---
 
-*문서 버전: 0.2.1.0*
+*문서 버전: 0.2.0.0*
 *작성일: 2025-12-07*
 *작성자: kcenon@naver.com*

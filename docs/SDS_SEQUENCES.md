@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-041"
+doc_title: "SDS - Sequence Diagrams"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # SDS - Sequence Diagrams
 
 > **Version:** 0.2.0.0
@@ -663,6 +673,11 @@
 ### SEQ-013: Complete IHE SWF Sequence
 
 **Traces to:** PCR-3, IHE SWF Profile
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/ihe-swf-radiology-sequence-dark.svg">
+  <img src="assets/diagrams/ihe-swf-radiology-sequence.svg" alt="IHE Scheduled Workflow complete radiology sequence across HIS, PACS Bridge, pacs_system, and modalities">
+</picture>
 
 ```
 ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐

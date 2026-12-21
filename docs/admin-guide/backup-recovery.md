@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-GUID-044"
+doc_title: "Backup and Recovery Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "GUID"
+---
+
 # Backup and Recovery Guide
 
 > **Version:** 0.2.0.0

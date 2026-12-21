@@ -1,6 +1,16 @@
+---
+doc_id: "PBR-QUAL-002"
+doc_title: "SDS - Requirements Traceability Matrix"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "QUAL"
+---
+
 # SDS - Requirements Traceability Matrix
 
-> **Version:** 0.2.1.0
+> **Version:** 0.2.0.0
 > **Parent Document:** [SDS.md](SDS.md)
 > **Last Updated:** 2026-02-08
 
@@ -79,11 +89,11 @@ This document establishes bidirectional traceability between:
 | FR-2.2.1 | Support Patient resource | DES-FHIR-002 (patient_resource) | - | ✓ |
 | FR-2.2.2 | Support ServiceRequest (imaging orders) | DES-FHIR-002 (service_request_resource) | SEQ-007 | ✓ |
 | FR-2.2.3 | Support ImagingStudy resource | DES-FHIR-002 (imaging_study_resource) | SEQ-008 | ✓ |
-| FR-2.2.4 | Support DiagnosticReport resource | DES-FHIR-002 (diagnostic_report_resource) | - | ✓ |
-| FR-2.2.5 | Support Task (worklist items) | DES-FHIR-002 | - | ○ |
-| FR-2.3.1 | Support REST-hook subscriptions | DES-FHIR-003 (subscription_resource) | - | ✓ |
-| FR-2.3.2 | Notify on study availability | DES-FHIR-003 | - | ◐ |
-| FR-2.3.3 | Notify on report completion | DES-FHIR-003 | - | ◐ |
+| FR-2.2.4 | Support DiagnosticReport resource (outbound EMR generation) | DES-EMR-006 (diagnostic_report_builder) | - | ✓ |
+| FR-2.2.5 | Support Subscription resource CRUD and search | DES-FHIR-006 (subscription_handler) | - | ✓ |
+| FR-2.3.1 | Support REST-hook subscriptions | DES-FHIR-006 (subscription_manager) | - | ✓ |
+| FR-2.3.2 | Notify on study availability | DES-FHIR-006 (subscription_manager) | - | ✓ |
+| FR-2.3.3 | Notify on report completion | DES-FHIR-006, DES-EMR-005 | - | ✓ |
 
 ### 2.3 FR-3: DICOM Integration
 
@@ -226,11 +236,17 @@ This document establishes bidirectional traceability between:
 | DES-MLLP-003 | mllp_connection | MLLP Transport | FR-1.3.4 |
 | DES-FHIR-001 | fhir_server | FHIR Gateway | FR-2.1.1, FR-2.1.2, FR-2.1.3 |
 | DES-FHIR-002 | fhir_resource | FHIR Gateway | FR-2.2.1 - FR-2.2.5 |
+| DES-FHIR-003 | patient_resource_handler | FHIR Gateway | FR-2.2.1 |
+| DES-FHIR-004 | service_request_handler | FHIR Gateway | FR-2.2.2 |
+| DES-FHIR-005 | imaging_study_handler | FHIR Gateway | FR-2.2.3 |
+| DES-FHIR-006 | subscription_handler | FHIR Gateway | FR-2.2.5, FR-2.3.1 - FR-2.3.3 |
 | DES-TRANS-001 | hl7_dicom_mapper | Translation | FR-3.1.1 - FR-3.1.6 |
 | DES-TRANS-002 | dicom_hl7_mapper | Translation | FR-3.2.1 - FR-3.2.5 |
 | DES-TRANS-003 | fhir_dicom_mapper | Translation | FR-2.2.2, FR-2.2.3 |
 | DES-ROUTE-001 | message_router | Routing | FR-4.1, FR-4.2 |
 | DES-ROUTE-002 | queue_manager | Routing | FR-4.3 |
+| DES-ROUTE-003 | outbound_router | Routing | FR-4.1, FR-4.2 |
+| DES-ROUTE-004 | reliable_outbound_sender | Routing | FR-4.3.2 |
 | DES-PACS-001 | mwl_client | PACS Adapter | IR-1, FR-3.1 |
 | DES-PACS-002 | mpps_handler | PACS Adapter | IR-1, FR-3.2 |
 | DES-PACS-003 | patient_cache | PACS Adapter | FR-4.1.1 |
@@ -351,7 +367,6 @@ This document establishes bidirectional traceability between:
 | Requirement ID | Description | Priority | Target Phase |
 |---------------|-------------|----------|--------------|
 | FR-2.1.5 | Handle pagination for large result sets | Could Have | Future |
-| FR-2.2.5 | Support Task (worklist items) | Could Have | Future |
 | FR-3.3.4 | Support report amendments | Could Have | Future |
 | FR-5.1.4 | Hot-reload configuration | Should Have | Future |
 
@@ -364,12 +379,12 @@ All originally planned design elements have been implemented. Remaining gaps are
 | Category | Total | Designed | Implemented | Coverage |
 |----------|-------|----------|-------------|----------|
 | FR-1 (HL7 Gateway) | 15 | 15 | 15 | 100% |
-| FR-2 (FHIR Gateway) | 13 | 13 | 10 | 77% implemented |
+| FR-2 (FHIR Gateway) | 13 | 13 | 12 | 92% implemented |
 | FR-3 (DICOM Integration) | 14 | 14 | 13 | 93% implemented |
 | FR-4 (Message Routing) | 12 | 12 | 12 | 100% |
 | FR-5 (Configuration) | 8 | 8 | 7 | 88% implemented |
 | FR-6 (EMR Integration) | 15 | 15 | 15 | 100% |
-| **Total** | **77** | **77** | **72** | **94% implemented** |
+| **Total** | **77** | **77** | **74** | **96% implemented** |
 
 ### 6.4 Undocumented Modules (Implemented Without PRD/SRS Coverage)
 

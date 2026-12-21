@@ -1,7 +1,7 @@
 ---
 doc_id: "PBR-GUID-031"
 doc_title: "README Editing Policy"
-doc_version: "1.0.0"
+doc_version: "0.2.0"
 doc_date: "2026-12-19"
 doc_status: "Released"
 project: "pacs_bridge"
@@ -51,6 +51,6 @@ landing pages have zero matching lines.
 
 ## Evidence and review
 
-[Performance benchmark report](../performance_report.md) records measurement methodology, hardware/OS environment, commands, and baseline results.
+[Performance baseline report](../performance/BASELINE.md) (`PBR-PERF-001`) and [benchmarks overview](../BENCHMARKS.md) record measurement methodology, hardware/OS environment, commands, and baseline results.
 Do not describe sanitizer jobs as proof of defect freedom without citing
 workflow failure policies, exclusions, and suppressions.

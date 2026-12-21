@@ -1,3 +1,13 @@
+---
+doc_id: "PBR-ARCH-001"
+doc_title: "Architecture Overview"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "pacs_bridge"
+category: "ARCH"
+---
+
 # Architecture Overview
 
 > **Version:** 0.2.0.0
@@ -19,6 +29,11 @@
 ## System Architecture
 
 ### High-Level Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/system-context-dark.svg">
+  <img src="../assets/diagrams/system-context.svg" alt="PACS Bridge system context and clinical gateway boundaries">
+</picture>
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -110,12 +125,17 @@ PACS Bridge follows a layered architecture pattern:
 | **Protocol Translator** | HL7↔DICOM mapping | `src/mapping/` |
 | **PACS Adapter** | DICOM integration | `src/pacs_adapter/` |
 | **Patient Cache** | Demographics caching | `src/cache/` |
-| **Message Queue** | Reliable delivery | `src/queue/` |
+| **Message Queue & Reliable Sender** | Persistent SQLite WAL delivery & retry | `src/router/queue_manager.cpp`, `src/router/reliable_outbound_sender.cpp` |
 | **Configuration** | Config management | `src/config/` |
 | **Security** | TLS, auth, audit | `src/security/` |
 | **Monitoring** | Health, metrics | `src/monitoring/` |
 
 ### Component Diagram
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/layered-architecture-dark.svg">
+  <img src="../assets/diagrams/layered-architecture.svg" alt="PACS Bridge five-layer C++23 component architecture">
+</picture>
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -286,7 +306,7 @@ public:
 | CMake | 3.20+ | Build system |
 | vcpkg | Latest | Package management |
 | Google Test | Latest | Unit testing |
-| OpenSSL | 1.1+ | TLS/cryptography |
+| OpenSSL | 3.x | TLS 1.2/1.3 / cryptography |
 | SQLite | 3.x | Queue persistence |
 | YAML-cpp | 0.7+ | Configuration parsing |
 
@@ -359,15 +379,15 @@ public:
 | **Singleton** | Configuration, metrics |
 | **Builder** | HL7 message construction |
 
-### C++20/23 Features
+### C++23 & Modern C++ Features
 
 | Feature | Usage |
 |---------|-------|
-| **Concepts** | Type constraints for handlers |
-| **Coroutines** | Async I/O operations |
-| **Ranges** | Data transformation |
-| **std::format** | String formatting |
-| **Modules** | (Future) Code organization |
+| **std::expected (C++23)** | Error propagation across core C++23 APIs (`BRIDGE_STANDALONE_BUILD=ON`) |
+| **C++20 Concepts** | Type constraints for handlers (`include/pacs/bridge/concepts/bridge_concepts.h`) |
+| **Ranges & Views** | Data transformation and zero-copy span inspection |
+| **std::format** | Structured formatting and HL7/audit serialization |
+| **C++20 Modules (Experimental)** | Optional `pacs::bridge_modules` target (`-DBRIDGE_BUILD_MODULES=ON`, CMake 3.28+) |
 
 ---
 
