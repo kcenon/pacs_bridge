@@ -3,6 +3,9 @@ site_description: HIS/RIS integration bridge for PACS System
 site_author: kcenon
 site_url: https://kcenon.github.io/pacs_bridge/
 
+exclude_docs: |
+  /README.md
+
 repo_name: kcenon/pacs_bridge
 repo_url: https://github.com/kcenon/pacs_bridge
 
@@ -68,7 +71,6 @@ extra:
 
 nav:
   - Home: index.md
-  - Documentation Index: README.md
   - User Guide:
       - Getting Started: user-guide/getting-started.md
       - Configuration: user-guide/configuration.md

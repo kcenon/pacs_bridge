@@ -10,7 +10,7 @@ category: "GUID"
 
 # PACS Bridge Documentation
 
-> **Version:** 0.2.0.0 | **Standard:** C++23 | **Language:** **English** | **Index:** [SSOT Registry (`PBR-*`)](README.md)
+> **Version:** 0.2.0.0 | **Standard:** C++23 | **Language:** **English** | **Index:** [SSOT Registry (`PBR-*`)](https://github.com/kcenon/pacs_bridge/blob/main/docs/README.md)
 
 Welcome to the PACS Bridge documentation. PACS Bridge is a C++23 integration gateway that connects Hospital Information Systems (HIS) and Radiology Information Systems (RIS) with Picture Archiving and Communication Systems (PACS).
 
@@ -115,7 +115,7 @@ pacs:
 
     SSOT index (`PBR-*`), PRD/SRS/SDS (EN/KR), V&V reports, and performance baseline.
 
-    [:octicons-arrow-right-24: SSOT Index](README.md) · [:octicons-arrow-right-24: Benchmarks](BENCHMARKS.md)
+    [:octicons-arrow-right-24: SSOT Index](https://github.com/kcenon/pacs_bridge/blob/main/docs/README.md) · [:octicons-arrow-right-24: Benchmarks](BENCHMARKS.md)
 
 </div>
 
