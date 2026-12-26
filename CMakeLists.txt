@@ -25,8 +25,12 @@ cmake_minimum_required(VERSION 3.20)
 # Project Definition
 # =============================================================================
 
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PROJECT_VERSION_RAW)
+string(STRIP "${PROJECT_VERSION_RAW}" PROJECT_VERSION_RAW)
+string(REGEX REPLACE "[-+].*$" "" PROJECT_VERSION_CORE "${PROJECT_VERSION_RAW}")
+
 project(pacs_bridge
-    VERSION 0.2.0.0
+    VERSION ${PROJECT_VERSION_CORE}
     DESCRIPTION "HL7-DICOM Bridge for Healthcare Integration"
     HOMEPAGE_URL "https://github.com/kcenon/pacs_bridge"
     LANGUAGES CXX

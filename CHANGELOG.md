@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0-beta.1] - 2026-12-26
+
+### Changed
+
+- Align `pacs_bridge` with the unified ecosystem `2.0.0` baseline: add root `VERSION` (`2.0.0-beta.1`) as SSOT read by `CMakeLists.txt`, migrate `vcpkg.json` to `version-semver` (`2.0.0-beta.1`) and remove the stale `openssl` `3.4.1` override, replace repo-root include paths in `tests/mllp/CMakeLists.txt` with `${PROJECT_SOURCE_DIR}/src` (preventing C++20 `<version>` header collisions), update `Doxyfile` and documentation, and add `.github/workflows/release.yml` pinned to `common_system@ddd690782e53f5a30f47fb80aa7818c6630547cd`.
+
 ### Changed
 
 - Modernized documentation structure, SSOT registry (`docs/README.md`, `PBR-*`), YAML frontmatter, and bilingual `*.kr.md` naming conventions.

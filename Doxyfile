@@ -1,7 +1,7 @@
 # Doxyfile 1.9.x configuration for pacs_bridge
 
 PROJECT_NAME           = "PACS Bridge"
-PROJECT_NUMBER         = "0.2.0.0"
+PROJECT_NUMBER         = "2.0.0-beta.1"
 PROJECT_BRIEF          = "HL7 v2.x, FHIR R4, and DICOM IHE SWF integration gateway for pacs_system"
 OUTPUT_DIRECTORY       = docs/doxygen
 

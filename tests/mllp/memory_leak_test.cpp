@@ -15,7 +15,7 @@
  * @see https://github.com/kcenon/pacs_bridge/issues/317
  */
 
-#include "src/mllp/bsd_mllp_server.h"
+#include "mllp/bsd_mllp_server.h"
 
 #include <gtest/gtest.h>
 

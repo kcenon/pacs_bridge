@@ -55,7 +55,7 @@ if(NOT BRIDGE_ENABLE_COVERAGE)
 
     target_include_directories(bsd_adapter_test
         PRIVATE
-            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/src
     )
 
     target_link_libraries(bsd_adapter_test
@@ -103,7 +103,7 @@ if(NOT BRIDGE_ENABLE_COVERAGE AND PACS_BRIDGE_HAS_OPENSSL)
 
     target_include_directories(tls_adapter_test
         PRIVATE
-            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/src
     )
 
     target_link_libraries(tls_adapter_test
@@ -152,7 +152,7 @@ if(NOT BRIDGE_ENABLE_COVERAGE)
 
     target_include_directories(mllp_performance_test
         PRIVATE
-            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/src
     )
 
     target_link_libraries(mllp_performance_test
@@ -199,7 +199,7 @@ if(NOT BRIDGE_ENABLE_COVERAGE)
 
     target_include_directories(mllp_memory_leak_test
         PRIVATE
-            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/src
     )
 
     target_link_libraries(mllp_memory_leak_test
