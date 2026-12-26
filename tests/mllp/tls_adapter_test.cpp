@@ -13,7 +13,7 @@
  * @see https://github.com/kcenon/pacs_bridge/issues/316
  */
 
-#include "src/mllp/tls_mllp_server.h"
+#include "mllp/tls_mllp_server.h"
 
 #include <gtest/gtest.h>
 

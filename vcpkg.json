@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "pacs-bridge",
-  "version": "0.2.0",
+  "version-semver": "2.0.0-beta.1",
   "description": "HL7-DICOM Bridge for Healthcare Integration",
   "homepage": "https://github.com/kcenon/pacs_bridge",
   "license": "Apache-2.0 WITH LLVM-exception",
@@ -69,7 +69,6 @@
   "overrides": [
     { "name": "gtest", "version": "1.17.0" },
     { "name": "benchmark", "version": "1.9.5" },
-    { "name": "spdlog", "version": "1.15.3" },
-    { "name": "openssl", "version": "3.4.1" }
+    { "name": "spdlog", "version": "1.15.3" }
   ]
 }

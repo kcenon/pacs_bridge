@@ -1,6 +1,6 @@
 # PACS Bridge
 
-> **Status: active** | **Source version:** 0.2.0 (pre-release `0.2.0.0`, 공식 릴리스 태그 미발행) | **언어:** [English](README.md) | **한국어**
+> **Status: active** | **Source version:** 2.0.0-beta.1 (공식 릴리스 태그 미발행) | **언어:** [English](README.md) | **한국어**
 
 [![CI](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/kcenon/pacs_bridge/actions/workflows/ci.yml)
 [![Documentation](https://github.com/kcenon/pacs_bridge/actions/workflows/docs.yml/badge.svg)](https://github.com/kcenon/pacs_bridge/actions/workflows/docs.yml)
