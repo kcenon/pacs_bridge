@@ -10,12 +10,20 @@
 
 #include "pacs/bridge/fhir/subscription_manager.h"
 
-#include "pacs/bridge/integration/network_adapter.h"
+#include "pacs/bridge/fhir/imaging_study_resource.h"
+#include "pacs/bridge/fhir/patient_resource.h"
+#include "pacs/bridge/fhir/service_request_resource.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <condition_variable>
+#include <cstdint>
+#include <cstring>
 #include <future>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <queue>
 #include <random>
@@ -23,6 +31,28 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+
+// Platform-specific socket headers
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+// OpenSSL headers for HTTPS support
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#endif
 
 namespace pacs::bridge::fhir {
 
@@ -101,46 +131,993 @@ std::string generate_uuid() {
     return ss.str();
 }
 
-std::string json_escape(std::string_view input) {
+std::string to_lower_ascii(std::string_view input) {
     std::string result;
-    result.reserve(input.size() + 10);
-
-    for (char c : input) {
-        switch (c) {
-            case '"':
-                result += "\\\"";
-                break;
-            case '\\':
-                result += "\\\\";
-                break;
-            case '\b':
-                result += "\\b";
-                break;
-            case '\f':
-                result += "\\f";
-                break;
-            case '\n':
-                result += "\\n";
-                break;
-            case '\r':
-                result += "\\r";
-                break;
-            case '\t':
-                result += "\\t";
-                break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x",
-                             static_cast<unsigned int>(c));
-                    result += buf;
-                } else {
-                    result += c;
-                }
-                break;
-        }
+    result.reserve(input.size());
+    for (char ch : input) {
+        result.push_back(
+            static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     return result;
+}
+
+std::string trim_ows(std::string_view input) {
+    size_t start = 0;
+    while (start < input.size() &&
+           (input[start] == ' ' || input[start] == '\t')) {
+        ++start;
+    }
+    size_t end = input.size();
+    while (end > start &&
+           (input[end - 1] == ' ' || input[end - 1] == '\t')) {
+        --end;
+    }
+    return std::string(input.substr(start, end - start));
+}
+
+bool has_ctl_crlf_or_nul(std::string_view input) noexcept {
+    for (char ch : input) {
+        if (ch == '\r' || ch == '\n' || ch == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+class serialized_fhir_resource final : public fhir_resource {
+public:
+    serialized_fhir_resource(resource_type kind,
+                             std::string type_name_str,
+                             std::string id_str,
+                             std::string version_str,
+                             std::string json_str)
+        : kind_(kind),
+          type_name_(std::move(type_name_str)),
+          json_(std::move(json_str)) {
+        set_id(std::move(id_str));
+        if (!version_str.empty()) {
+            set_version_id(std::move(version_str));
+        }
+    }
+
+    [[nodiscard]] resource_type type() const noexcept override { return kind_; }
+    [[nodiscard]] std::string type_name() const override { return type_name_; }
+    [[nodiscard]] std::string to_json() const override { return json_; }
+    [[nodiscard]] bool validate() const override { return !json_.empty(); }
+
+private:
+    resource_type kind_;
+    std::string type_name_;
+    std::string json_;
+};
+
+#ifdef _WIN32
+using socket_t = SOCKET;
+constexpr socket_t kInvalidSocket = INVALID_SOCKET;
+#else
+using socket_t = int;
+constexpr socket_t kInvalidSocket = -1;
+#endif
+
+constexpr size_t kMaxHttpHeaderBytes = 64 * 1024;
+constexpr size_t kMaxHttpBodyBytes = 4 * 1024 * 1024;
+constexpr size_t kIoChunkBytes = 64 * 1024;
+
+void close_socket_fd(socket_t sock) noexcept {
+    if (sock != kInvalidSocket) {
+#ifdef _WIN32
+        ::closesocket(sock);
+#else
+        ::close(sock);
+#endif
+    }
+}
+
+class scoped_socket {
+public:
+    scoped_socket() = default;
+    explicit scoped_socket(socket_t sock) noexcept : sock_(sock) {}
+    ~scoped_socket() { reset(); }
+
+    scoped_socket(const scoped_socket&) = delete;
+    scoped_socket& operator=(const scoped_socket&) = delete;
+
+    scoped_socket(scoped_socket&& other) noexcept : sock_(other.sock_) {
+        other.sock_ = kInvalidSocket;
+    }
+
+    scoped_socket& operator=(scoped_socket&& other) noexcept {
+        if (this != &other) {
+            reset();
+            sock_ = other.sock_;
+            other.sock_ = kInvalidSocket;
+        }
+        return *this;
+    }
+
+    [[nodiscard]] socket_t get() const noexcept { return sock_; }
+    [[nodiscard]] bool valid() const noexcept { return sock_ != kInvalidSocket; }
+
+    void reset(socket_t sock = kInvalidSocket) noexcept {
+        if (sock_ != kInvalidSocket) {
+            close_socket_fd(sock_);
+        }
+        sock_ = sock;
+    }
+
+private:
+    socket_t sock_ = kInvalidSocket;
+};
+
+struct addrinfo_deleter {
+    void operator()(struct addrinfo* info) const noexcept {
+        if (info != nullptr) {
+            ::freeaddrinfo(info);
+        }
+    }
+};
+using scoped_addrinfo = std::unique_ptr<struct addrinfo, addrinfo_deleter>;
+
+bool ensure_networking_initialized() {
+#ifdef _WIN32
+    static std::once_flag init_flag;
+    static bool initialized = false;
+    std::call_once(init_flag, []() {
+        WSADATA wsa_data{};
+        initialized = (WSAStartup(MAKEWORD(2, 2), &wsa_data) == 0);
+    });
+    return initialized;
+#else
+    return true;
+#endif
+}
+
+bool set_socket_nonblocking(socket_t sock) noexcept {
+#ifdef _WIN32
+    u_long mode = 1;
+    return ::ioctlsocket(sock, FIONBIO, &mode) == 0;
+#else
+    int flags = ::fcntl(sock, F_GETFL, 0);
+    if (flags < 0) {
+        return false;
+    }
+    return ::fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+int remaining_timeout_ms(
+    std::chrono::steady_clock::time_point deadline) noexcept {
+    auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+        return 0;
+    }
+    auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         deadline - now)
+                         .count();
+    if (remaining <= 0) {
+        return 1;
+    }
+    constexpr auto kMaxInt =
+        static_cast<decltype(remaining)>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::min(remaining, kMaxInt));
+}
+
+int wait_socket_ready(
+    socket_t sock,
+    bool for_write,
+    std::chrono::steady_clock::time_point deadline) noexcept {
+#ifdef _WIN32
+    int timeout_ms = remaining_timeout_ms(deadline);
+    if (timeout_ms <= 0) {
+        return 0;
+    }
+    fd_set read_fds;
+    fd_set write_fds;
+    fd_set except_fds;
+    FD_ZERO(&read_fds);
+    FD_ZERO(&write_fds);
+    FD_ZERO(&except_fds);
+    if (for_write) {
+        FD_SET(sock, &write_fds);
+    } else {
+        FD_SET(sock, &read_fds);
+    }
+    FD_SET(sock, &except_fds);
+
+    timeval tv{};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    int rc = ::select(0,
+                      for_write ? nullptr : &read_fds,
+                      for_write ? &write_fds : nullptr,
+                      &except_fds,
+                      &tv);
+    return rc > 0 ? 1 : rc;
+#else
+    while (true) {
+        int timeout_ms = remaining_timeout_ms(deadline);
+        if (timeout_ms <= 0) {
+            return 0;
+        }
+        struct pollfd pfd {};
+        pfd.fd = sock;
+        pfd.events = for_write ? POLLOUT : POLLIN;
+        int rc = ::poll(&pfd, 1, timeout_ms);
+        if (rc < 0 && errno == EINTR) {
+            continue;
+        }
+        return rc > 0 ? 1 : rc;
+    }
+#endif
+}
+
+struct parsed_http_url {
+    bool use_tls = false;
+    std::string host;
+    std::string host_header;
+    uint16_t port = 80;
+    std::string target;
+};
+
+bool parse_port_number(std::string_view port_str, uint16_t& port_out) noexcept {
+    if (port_str.empty() || port_str.size() > 5) {
+        return false;
+    }
+    unsigned long value = 0;
+    for (char ch : port_str) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        value = value * 10 + static_cast<unsigned long>(ch - '0');
+    }
+    if (value < 1 || value > 65535) {
+        return false;
+    }
+    port_out = static_cast<uint16_t>(value);
+    return true;
+}
+
+bool parse_http_url(std::string_view url,
+                    parsed_http_url& out,
+                    std::string& error_out) {
+    if (url.empty() || has_ctl_crlf_or_nul(url)) {
+        error_out = "Invalid URL";
+        return false;
+    }
+
+    auto scheme_sep = url.find("://");
+    if (scheme_sep == std::string_view::npos || scheme_sep == 0) {
+        error_out = "Invalid URL: missing scheme";
+        return false;
+    }
+
+    std::string scheme = to_lower_ascii(url.substr(0, scheme_sep));
+    uint16_t default_port = 80;
+    if (scheme == "http") {
+        out.use_tls = false;
+        default_port = 80;
+    } else if (scheme == "https") {
+        out.use_tls = true;
+        default_port = 443;
+    } else {
+        error_out = "Unsupported URL scheme: " + scheme;
+        return false;
+    }
+
+    std::string_view rest = url.substr(scheme_sep + 3);
+    auto fragment_pos = rest.find('#');
+    if (fragment_pos != std::string_view::npos) {
+        rest = rest.substr(0, fragment_pos);
+    }
+
+    auto slash_pos = rest.find('/');
+    auto query_pos = rest.find('?');
+
+    std::string_view authority;
+    if (slash_pos == std::string_view::npos &&
+        query_pos == std::string_view::npos) {
+        authority = rest;
+        out.target = "/";
+    } else if (slash_pos != std::string_view::npos &&
+               (query_pos == std::string_view::npos || slash_pos < query_pos)) {
+        authority = rest.substr(0, slash_pos);
+        out.target = std::string(rest.substr(slash_pos));
+    } else {
+        authority = rest.substr(0, query_pos);
+        out.target = "/" + std::string(rest.substr(query_pos));
+    }
+
+    if (authority.empty() || authority.find('@') != std::string_view::npos) {
+        error_out = "Invalid URL authority";
+        return false;
+    }
+
+    for (char ch : authority) {
+        if (std::isspace(static_cast<unsigned char>(ch)) != 0 ||
+            static_cast<unsigned char>(ch) < 0x20) {
+            error_out = "Invalid character in URL authority";
+            return false;
+        }
+    }
+    for (char ch : out.target) {
+        if (std::isspace(static_cast<unsigned char>(ch)) != 0 ||
+            static_cast<unsigned char>(ch) < 0x20) {
+            error_out = "Invalid character in URL path";
+            return false;
+        }
+    }
+
+    out.port = default_port;
+    if (authority.front() == '[') {
+        auto close_bracket = authority.find(']');
+        if (close_bracket == std::string_view::npos || close_bracket == 1) {
+            error_out = "Invalid IPv6 host in URL";
+            return false;
+        }
+        out.host = std::string(authority.substr(1, close_bracket - 1));
+        std::string_view suffix = authority.substr(close_bracket + 1);
+        if (!suffix.empty()) {
+            if (suffix.front() != ':' ||
+                !parse_port_number(suffix.substr(1), out.port)) {
+                error_out = "Invalid port in URL";
+                return false;
+            }
+        }
+        out.host_header = (out.port == default_port)
+                              ? ("[" + out.host + "]")
+                              : ("[" + out.host + "]:" + std::to_string(out.port));
+    } else {
+        auto first_colon = authority.find(':');
+        auto last_colon = authority.rfind(':');
+        if (first_colon != last_colon) {
+            error_out = "Invalid host in URL";
+            return false;
+        }
+        if (first_colon != std::string_view::npos) {
+            out.host = std::string(authority.substr(0, first_colon));
+            if (!parse_port_number(authority.substr(first_colon + 1), out.port)) {
+                error_out = "Invalid port in URL";
+                return false;
+            }
+        } else {
+            out.host = std::string(authority);
+        }
+        if (out.host.empty()) {
+            error_out = "Empty host in URL";
+            return false;
+        }
+        out.host_header = (out.port == default_port)
+                              ? out.host
+                              : (out.host + ":" + std::to_string(out.port));
+    }
+
+    return true;
+}
+
+scoped_socket connect_tcp_with_deadline(
+    const std::string& host,
+    uint16_t port,
+    std::chrono::steady_clock::time_point deadline,
+    std::string& error_out) {
+    if (!ensure_networking_initialized()) {
+        error_out = "Failed to initialize platform networking";
+        return {};
+    }
+
+    struct addrinfo hints {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    struct addrinfo* raw_info = nullptr;
+    std::string port_str = std::to_string(port);
+    int gai_rc = ::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &raw_info);
+    if (gai_rc != 0 || raw_info == nullptr) {
+        error_out = "DNS resolution failed for host: " + host;
+        return {};
+    }
+    scoped_addrinfo info(raw_info);
+
+    bool saw_timeout = false;
+    for (struct addrinfo* p = info.get(); p != nullptr; p = p->ai_next) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            saw_timeout = true;
+            break;
+        }
+
+        scoped_socket sock(::socket(p->ai_family, p->ai_socktype, p->ai_protocol));
+        if (!sock.valid()) {
+            continue;
+        }
+
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        (void)::setsockopt(sock.get(), SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+
+        if (!set_socket_nonblocking(sock.get())) {
+            continue;
+        }
+
+#ifdef _WIN32
+        int rc = ::connect(sock.get(), p->ai_addr, static_cast<int>(p->ai_addrlen));
+#else
+        int rc = ::connect(sock.get(), p->ai_addr,
+                           static_cast<socklen_t>(p->ai_addrlen));
+#endif
+        if (rc == 0) {
+            return sock;
+        }
+
+#ifdef _WIN32
+        bool in_progress = (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+        bool in_progress = (errno == EINPROGRESS);
+#endif
+        if (!in_progress) {
+            continue;
+        }
+
+        int wait_rc = wait_socket_ready(sock.get(), true, deadline);
+        if (wait_rc == 0) {
+            saw_timeout = true;
+            break;
+        }
+        if (wait_rc < 0) {
+            continue;
+        }
+
+        int so_err = 0;
+#ifdef _WIN32
+        int opt_len = static_cast<int>(sizeof(so_err));
+        int opt_rc = ::getsockopt(sock.get(), SOL_SOCKET, SO_ERROR,
+                                  reinterpret_cast<char*>(&so_err), &opt_len);
+#else
+        socklen_t opt_len = static_cast<socklen_t>(sizeof(so_err));
+        int opt_rc = ::getsockopt(sock.get(), SOL_SOCKET, SO_ERROR,
+                                  &so_err, &opt_len);
+#endif
+        if (opt_rc == 0 && so_err == 0) {
+            return sock;
+        }
+    }
+
+    error_out = saw_timeout
+                    ? ("Connection timed out to " + host + ":" + port_str)
+                    : ("Failed to connect to " + host + ":" + port_str);
+    return {};
+}
+
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+struct ssl_ctx_deleter {
+    void operator()(SSL_CTX* ctx) const noexcept {
+        if (ctx != nullptr) {
+            SSL_CTX_free(ctx);
+        }
+    }
+};
+
+struct ssl_deleter {
+    void operator()(SSL* ssl) const noexcept {
+        if (ssl != nullptr) {
+            SSL_free(ssl);
+        }
+    }
+};
+
+using scoped_ssl_ctx = std::unique_ptr<SSL_CTX, ssl_ctx_deleter>;
+using scoped_ssl = std::unique_ptr<SSL, ssl_deleter>;
+
+std::string get_openssl_error_string() {
+    unsigned long err_code = ERR_get_error();
+    if (err_code == 0) {
+        return "unknown TLS error";
+    }
+    char buffer[256];
+    ERR_error_string_n(err_code, buffer, sizeof(buffer));
+    return std::string(buffer);
+}
+#endif
+
+class http_transport {
+public:
+    explicit http_transport(scoped_socket sock) noexcept
+        : sock_(std::move(sock)) {}
+
+    ~http_transport() {
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+        if (ssl_) {
+            (void)SSL_shutdown(ssl_.get());
+        }
+#endif
+    }
+
+    http_transport(const http_transport&) = delete;
+    http_transport& operator=(const http_transport&) = delete;
+
+    bool enable_tls(const std::string& host,
+                    std::chrono::steady_clock::time_point deadline,
+                    std::string& error_out) {
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+        ERR_clear_error();
+        scoped_ssl_ctx ctx(SSL_CTX_new(TLS_client_method()));
+        if (!ctx) {
+            error_out = "Failed to create SSL_CTX: " + get_openssl_error_string();
+            return false;
+        }
+
+        if (SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION) != 1) {
+            error_out = "Failed to set minimum TLS version";
+            return false;
+        }
+
+        (void)SSL_CTX_set_default_verify_paths(ctx.get());
+        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER, nullptr);
+
+        scoped_ssl ssl(SSL_new(ctx.get()));
+        if (!ssl) {
+            error_out = "Failed to create SSL object: " + get_openssl_error_string();
+            return false;
+        }
+
+        if (SSL_set_fd(ssl.get(), static_cast<int>(sock_.get())) != 1) {
+            error_out = "Failed to attach socket to SSL";
+            return false;
+        }
+
+        if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl.get()),
+                                          host.c_str()) != 1) {
+            std::string sni_host = host;
+            if (SSL_set_tlsext_host_name(ssl.get(), sni_host.data()) != 1 ||
+                X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl.get()),
+                                            host.c_str(), host.size()) != 1) {
+                error_out = "Failed to configure TLS hostname verification";
+                return false;
+            }
+        }
+
+        while (true) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                error_out = "TLS handshake timed out";
+                return false;
+            }
+
+            int rc = SSL_connect(ssl.get());
+            if (rc == 1) {
+                ctx_ = std::move(ctx);
+                ssl_ = std::move(ssl);
+                return true;
+            }
+
+            int ssl_err = SSL_get_error(ssl.get(), rc);
+            if (ssl_err == SSL_ERROR_WANT_READ ||
+                ssl_err == SSL_ERROR_WANT_WRITE) {
+                int wait_rc = wait_socket_ready(
+                    sock_.get(), ssl_err == SSL_ERROR_WANT_WRITE, deadline);
+                if (wait_rc == 0) {
+                    error_out = "TLS handshake timed out";
+                    return false;
+                }
+                if (wait_rc < 0) {
+                    error_out = "Socket poll failed during TLS handshake";
+                    return false;
+                }
+                continue;
+            }
+
+            long verify_rc = SSL_get_verify_result(ssl.get());
+            if (verify_rc != X509_V_OK) {
+                error_out = std::string("TLS certificate verification failed: ") +
+                            X509_verify_cert_error_string(verify_rc);
+            } else {
+                error_out = "TLS handshake failed: " + get_openssl_error_string();
+            }
+            return false;
+        }
+#else
+        (void)host;
+        (void)deadline;
+        error_out = "HTTPS delivery requires OpenSSL support (BRIDGE_ENABLE_TLS)";
+        return false;
+#endif
+    }
+
+    bool write_all(std::string_view data,
+                   std::chrono::steady_clock::time_point deadline,
+                   std::string& error_out) {
+        size_t offset = 0;
+        while (offset < data.size()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                error_out = "HTTP request write timed out";
+                return false;
+            }
+
+            size_t chunk = std::min<size_t>(data.size() - offset, kIoChunkBytes);
+            const char* ptr = data.data() + offset;
+
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+            if (ssl_) {
+                int written = SSL_write(ssl_.get(), ptr, static_cast<int>(chunk));
+                if (written > 0) {
+                    offset += static_cast<size_t>(written);
+                    continue;
+                }
+                int ssl_err = SSL_get_error(ssl_.get(), written);
+                if (ssl_err == SSL_ERROR_WANT_READ ||
+                    ssl_err == SSL_ERROR_WANT_WRITE) {
+                    int wait_rc = wait_socket_ready(
+                        sock_.get(), ssl_err == SSL_ERROR_WANT_WRITE, deadline);
+                    if (wait_rc == 0) {
+                        error_out = "HTTP request write timed out";
+                        return false;
+                    }
+                    if (wait_rc < 0) {
+                        error_out = "Socket error during TLS write";
+                        return false;
+                    }
+                    continue;
+                }
+                error_out = "TLS write failed: " + get_openssl_error_string();
+                return false;
+            }
+#endif
+
+#ifdef _WIN32
+            int written = ::send(sock_.get(), ptr, static_cast<int>(chunk), 0);
+            if (written > 0) {
+                offset += static_cast<size_t>(written);
+                continue;
+            }
+            if (written < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+                int wait_rc = wait_socket_ready(sock_.get(), true, deadline);
+                if (wait_rc == 0) {
+                    error_out = "HTTP request write timed out";
+                    return false;
+                }
+                if (wait_rc < 0) {
+                    error_out = "Socket error during write";
+                    return false;
+                }
+                continue;
+            }
+#else
+            int send_flags = 0;
+#ifdef MSG_NOSIGNAL
+            send_flags = MSG_NOSIGNAL;
+#endif
+            ssize_t written = ::send(sock_.get(), ptr, chunk, send_flags);
+            if (written > 0) {
+                offset += static_cast<size_t>(written);
+                continue;
+            }
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                int wait_rc = wait_socket_ready(sock_.get(), true, deadline);
+                if (wait_rc == 0) {
+                    error_out = "HTTP request write timed out";
+                    return false;
+                }
+                if (wait_rc < 0) {
+                    error_out = "Socket error during write";
+                    return false;
+                }
+                continue;
+            }
+#endif
+            error_out = "Socket write failed";
+            return false;
+        }
+        return true;
+    }
+
+    size_t read_some(char* buf,
+                     size_t max_len,
+                     std::chrono::steady_clock::time_point deadline,
+                     bool& eof,
+                     std::string& error_out) {
+        eof = false;
+        size_t chunk = std::min<size_t>(max_len, kIoChunkBytes);
+
+        while (true) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                error_out = "HTTP response read timed out";
+                return 0;
+            }
+
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+            if (ssl_) {
+                int n = SSL_read(ssl_.get(), buf, static_cast<int>(chunk));
+                if (n > 0) {
+                    return static_cast<size_t>(n);
+                }
+                int ssl_err = SSL_get_error(ssl_.get(), n);
+                if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+                    eof = true;
+                    return 0;
+                }
+                if (ssl_err == SSL_ERROR_SYSCALL && n == 0 &&
+                    ERR_peek_error() == 0) {
+                    eof = true;
+                    return 0;
+                }
+                if (ssl_err == SSL_ERROR_WANT_READ ||
+                    ssl_err == SSL_ERROR_WANT_WRITE) {
+                    int wait_rc = wait_socket_ready(
+                        sock_.get(), ssl_err == SSL_ERROR_WANT_WRITE, deadline);
+                    if (wait_rc == 0) {
+                        error_out = "HTTP response read timed out";
+                        return 0;
+                    }
+                    if (wait_rc < 0) {
+                        error_out = "Socket error during TLS read";
+                        return 0;
+                    }
+                    continue;
+                }
+                error_out = "TLS read failed: " + get_openssl_error_string();
+                return 0;
+            }
+#endif
+
+#ifdef _WIN32
+            int n = ::recv(sock_.get(), buf, static_cast<int>(chunk), 0);
+            if (n > 0) {
+                return static_cast<size_t>(n);
+            }
+            if (n == 0) {
+                eof = true;
+                return 0;
+            }
+            if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                int wait_rc = wait_socket_ready(sock_.get(), false, deadline);
+                if (wait_rc == 0) {
+                    error_out = "HTTP response read timed out";
+                    return 0;
+                }
+                if (wait_rc < 0) {
+                    error_out = "Socket error during read";
+                    return 0;
+                }
+                continue;
+            }
+#else
+            ssize_t n = ::recv(sock_.get(), buf, chunk, 0);
+            if (n > 0) {
+                return static_cast<size_t>(n);
+            }
+            if (n == 0) {
+                eof = true;
+                return 0;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                int wait_rc = wait_socket_ready(sock_.get(), false, deadline);
+                if (wait_rc == 0) {
+                    error_out = "HTTP response read timed out";
+                    return 0;
+                }
+                if (wait_rc < 0) {
+                    error_out = "Socket error during read";
+                    return 0;
+                }
+                continue;
+            }
+#endif
+            error_out = "Socket read failed";
+            return 0;
+        }
+    }
+
+private:
+    scoped_socket sock_;
+#ifdef PACS_BRIDGE_HAS_OPENSSL
+    scoped_ssl_ctx ctx_;
+    scoped_ssl ssl_;
+#endif
+};
+
+bool parse_status_code(std::string_view status_line, int& status_out) noexcept {
+    if (status_line.size() < 12 || status_line.substr(0, 7) != "HTTP/1.") {
+        return false;
+    }
+    if (status_line[7] != '0' && status_line[7] != '1') {
+        return false;
+    }
+    size_t pos = 8;
+    if (pos >= status_line.size() || status_line[pos] != ' ') {
+        return false;
+    }
+    while (pos < status_line.size() && status_line[pos] == ' ') {
+        ++pos;
+    }
+    if (pos + 3 > status_line.size()) {
+        return false;
+    }
+    int code = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        char ch = status_line[pos + i];
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        code = code * 10 + (ch - '0');
+    }
+    if (pos + 3 < status_line.size() && status_line[pos + 3] != ' ') {
+        return false;
+    }
+    if (code < 100 || code > 599) {
+        return false;
+    }
+    status_out = code;
+    return true;
+}
+
+bool parse_decimal_size(std::string_view value, size_t& size_out) noexcept {
+    if (value.empty()) {
+        return false;
+    }
+    size_t result = 0;
+    for (char ch : value) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        size_t digit = static_cast<size_t>(ch - '0');
+        if (result > (std::numeric_limits<size_t>::max() - digit) / 10) {
+            return false;
+        }
+        result = result * 10 + digit;
+    }
+    size_out = result;
+    return true;
+}
+
+bool parse_hex_size(std::string_view value, size_t& size_out) noexcept {
+    auto semi = value.find(';');
+    if (semi != std::string_view::npos) {
+        value = value.substr(0, semi);
+    }
+    std::string trimmed = trim_ows(value);
+    if (trimmed.empty()) {
+        return false;
+    }
+    size_t result = 0;
+    for (char ch : trimmed) {
+        size_t digit = 0;
+        if (ch >= '0' && ch <= '9') {
+            digit = static_cast<size_t>(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = static_cast<size_t>(ch - 'a' + 10);
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = static_cast<size_t>(ch - 'A' + 10);
+        } else {
+            return false;
+        }
+        if (result > (std::numeric_limits<size_t>::max() - digit) / 16) {
+            return false;
+        }
+        result = result * 16 + digit;
+    }
+    size_out = result;
+    return true;
+}
+
+bool read_until_delimiter(http_transport& transport,
+                          std::string& buffer,
+                          std::string_view delimiter,
+                          size_t max_bytes,
+                          std::chrono::steady_clock::time_point deadline,
+                          size_t& pos_out,
+                          std::string& error_out) {
+    char tmp[4096];
+    while (true) {
+        auto pos = buffer.find(delimiter);
+        if (pos != std::string::npos) {
+            pos_out = pos;
+            return true;
+        }
+        if (buffer.size() >= max_bytes) {
+            error_out = "HTTP response exceeded maximum allowed size";
+            return false;
+        }
+        bool eof = false;
+        size_t to_read = std::min<size_t>(sizeof(tmp), max_bytes - buffer.size());
+        size_t n = transport.read_some(tmp, to_read, deadline, eof, error_out);
+        if (n > 0) {
+            buffer.append(tmp, n);
+            continue;
+        }
+        if (eof) {
+            error_out = "Unexpected EOF while reading HTTP response";
+        }
+        return false;
+    }
+}
+
+bool read_exact_bytes(http_transport& transport,
+                      std::string& buffer,
+                      size_t count,
+                      std::chrono::steady_clock::time_point deadline,
+                      std::string& out,
+                      std::string& error_out) {
+    char tmp[4096];
+    while (buffer.size() < count) {
+        bool eof = false;
+        size_t to_read = std::min<size_t>(sizeof(tmp), count - buffer.size());
+        size_t n = transport.read_some(tmp, to_read, deadline, eof, error_out);
+        if (n > 0) {
+            buffer.append(tmp, n);
+            continue;
+        }
+        if (eof) {
+            error_out = "Incomplete HTTP response body";
+        }
+        return false;
+    }
+    out.append(buffer.data(), count);
+    buffer.erase(0, count);
+    return true;
+}
+
+bool read_chunked_body(http_transport& transport,
+                       std::string& buffer,
+                       std::chrono::steady_clock::time_point deadline,
+                       std::string& body_out,
+                       std::string& error_out) {
+    while (true) {
+        size_t line_end = 0;
+        if (!read_until_delimiter(transport, buffer, "\r\n",
+                                  kMaxHttpHeaderBytes, deadline, line_end,
+                                  error_out)) {
+            return false;
+        }
+        std::string size_line = buffer.substr(0, line_end);
+        buffer.erase(0, line_end + 2);
+
+        size_t chunk_size = 0;
+        if (!parse_hex_size(size_line, chunk_size)) {
+            error_out = "Malformed HTTP chunk size";
+            return false;
+        }
+
+        if (chunk_size == 0) {
+            // Consume optional trailers terminated by an empty line
+            while (true) {
+                size_t trailer_end = 0;
+                if (!read_until_delimiter(transport, buffer, "\r\n",
+                                          kMaxHttpHeaderBytes, deadline,
+                                          trailer_end, error_out)) {
+                    return false;
+                }
+                buffer.erase(0, trailer_end + 2);
+                if (trailer_end == 0) {
+                    return true;
+                }
+            }
+        }
+
+        if (chunk_size > kMaxHttpBodyBytes - body_out.size()) {
+            error_out = "HTTP chunked response body exceeded maximum size";
+            return false;
+        }
+
+        if (!read_exact_bytes(transport, buffer, chunk_size, deadline, body_out,
+                              error_out)) {
+            return false;
+        }
+
+        std::string crlf;
+        if (!read_exact_bytes(transport, buffer, 2, deadline, crlf, error_out)) {
+            return false;
+        }
+        if (crlf != "\r\n") {
+            error_out = "Malformed HTTP chunk terminator";
+            return false;
+        }
+    }
 }
 
 }  // namespace
@@ -251,40 +1228,251 @@ void in_memory_subscription_storage::clear() {
 // =============================================================================
 
 /**
- * @brief Stub HTTP client that always returns success
+ * @brief Cross-platform HTTP/1.1 client for REST-hook delivery
  *
- * This is a placeholder implementation. For production use, inject
- * a real HTTP client implementation via the subscription_manager
- * constructor that takes an http_client parameter.
- *
- * To implement a real HTTP client, you can:
- * 1. Use libcurl
- * 2. Use Boost.Beast
- * 3. Implement using raw sockets with the network_adapter when available
+ * Uses BSD sockets / WinSock2 for `http://` endpoints and OpenSSL TLS 1.2+
+ * with peer certificate verification for `https://` endpoints when built
+ * with `PACS_BRIDGE_HAS_OPENSSL`.
  */
-class stub_http_client : public http_client {
+class socket_http_client final : public http_client {
 public:
     response post(
         const std::string& url,
         const std::string& body,
         const std::map<std::string, std::string>& headers,
         std::chrono::milliseconds timeout) override {
-        (void)url;
-        (void)body;
-        (void)headers;
-        (void)timeout;
-
         response resp;
-        // Return success for now - actual delivery requires
-        // a real HTTP client implementation
-        resp.status_code = 200;
-        resp.body = "{}";
+        resp.status_code = 0;
+
+        if (timeout <= std::chrono::milliseconds::zero()) {
+            resp.error = "Request timeout must be positive";
+            return resp;
+        }
+
+        parsed_http_url parsed;
+        std::string parse_err;
+        if (!parse_http_url(url, parsed, parse_err)) {
+            resp.error = std::move(parse_err);
+            return resp;
+        }
+
+        for (const auto& [key, value] : headers) {
+            if (key.empty() || has_ctl_crlf_or_nul(key) ||
+                has_ctl_crlf_or_nul(value)) {
+                resp.error = "Invalid HTTP header";
+                return resp;
+            }
+        }
+
+#ifndef PACS_BRIDGE_HAS_OPENSSL
+        if (parsed.use_tls) {
+            resp.error =
+                "HTTPS delivery requires OpenSSL support (BRIDGE_ENABLE_TLS)";
+            return resp;
+        }
+#endif
+
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+
+        std::string io_err;
+        scoped_socket sock =
+            connect_tcp_with_deadline(parsed.host, parsed.port, deadline, io_err);
+        if (!sock.valid()) {
+            resp.error = std::move(io_err);
+            return resp;
+        }
+
+        http_transport transport(std::move(sock));
+        if (parsed.use_tls) {
+            if (!transport.enable_tls(parsed.host, deadline, io_err)) {
+                resp.error = std::move(io_err);
+                return resp;
+            }
+        }
+
+        // Format HTTP/1.1 POST request
+        std::ostringstream req;
+        req << "POST " << parsed.target << " HTTP/1.1\r\n";
+        req << "Host: " << parsed.host_header << "\r\n";
+
+        bool has_content_type = false;
+        bool has_user_agent = false;
+        bool has_accept = false;
+
+        for (const auto& [key, value] : headers) {
+            std::string lower_key = to_lower_ascii(key);
+            if (lower_key == "host" || lower_key == "content-length" ||
+                lower_key == "connection") {
+                continue;
+            }
+            if (lower_key == "content-type") {
+                has_content_type = true;
+            } else if (lower_key == "user-agent") {
+                has_user_agent = true;
+            } else if (lower_key == "accept") {
+                has_accept = true;
+            }
+            req << key << ": " << value << "\r\n";
+        }
+
+        if (!has_content_type) {
+            req << "Content-Type: application/fhir+json\r\n";
+        }
+        if (!has_user_agent) {
+            req << "User-Agent: PACS-Bridge-FHIR/1.0\r\n";
+        }
+        if (!has_accept) {
+            req << "Accept: application/fhir+json, application/json, */*\r\n";
+        }
+        req << "Content-Length: " << body.size() << "\r\n";
+        req << "Connection: close\r\n";
+        req << "\r\n";
+        req << body;
+
+        std::string raw_request = req.str();
+        if (!transport.write_all(raw_request, deadline, io_err)) {
+            resp.error = std::move(io_err);
+            return resp;
+        }
+
+        // Read HTTP response headers (skipping any 1xx interim responses)
+        std::string buffer;
+        int status_code = 0;
+        std::map<std::string, std::string> parsed_headers;
+        std::optional<std::string> content_length_val;
+        std::optional<std::string> transfer_encoding_val;
+
+        while (true) {
+            size_t header_end = 0;
+            if (!read_until_delimiter(transport, buffer, "\r\n\r\n",
+                                      kMaxHttpHeaderBytes, deadline, header_end,
+                                      io_err)) {
+                resp.error = std::move(io_err);
+                return resp;
+            }
+
+            std::string header_block = buffer.substr(0, header_end);
+            buffer.erase(0, header_end + 4);
+
+            auto first_crlf = header_block.find("\r\n");
+            std::string_view status_line =
+                (first_crlf == std::string::npos)
+                    ? std::string_view(header_block)
+                    : std::string_view(header_block).substr(0, first_crlf);
+
+            if (!parse_status_code(status_line, status_code)) {
+                resp.error = "Malformed HTTP status line";
+                return resp;
+            }
+
+            parsed_headers.clear();
+            content_length_val.reset();
+            transfer_encoding_val.reset();
+
+            if (first_crlf != std::string::npos) {
+                size_t line_start = first_crlf + 2;
+                while (line_start < header_block.size()) {
+                    auto next_crlf = header_block.find("\r\n", line_start);
+                    std::string_view line =
+                        (next_crlf == std::string::npos)
+                            ? std::string_view(header_block).substr(line_start)
+                            : std::string_view(header_block)
+                                  .substr(line_start, next_crlf - line_start);
+
+                    auto colon = line.find(':');
+                    if (colon != std::string_view::npos) {
+                        std::string key = trim_ows(line.substr(0, colon));
+                        std::string val = trim_ows(line.substr(colon + 1));
+                        if (!key.empty()) {
+                            std::string lower_key = to_lower_ascii(key);
+                            if (lower_key == "content-length") {
+                                content_length_val = val;
+                            } else if (lower_key == "transfer-encoding") {
+                                transfer_encoding_val = val;
+                            }
+                            parsed_headers[std::move(key)] = std::move(val);
+                        }
+                    }
+
+                    if (next_crlf == std::string::npos) {
+                        break;
+                    }
+                    line_start = next_crlf + 2;
+                }
+            }
+
+            if (status_code >= 100 && status_code < 200) {
+                continue;
+            }
+            break;
+        }
+
+        std::string resp_body;
+        if (status_code != 204 && status_code != 304) {
+            bool is_chunked = transfer_encoding_val.has_value() &&
+                              to_lower_ascii(*transfer_encoding_val)
+                                      .find("chunked") != std::string::npos;
+
+            if (is_chunked) {
+                if (!read_chunked_body(transport, buffer, deadline, resp_body,
+                                       io_err)) {
+                    resp.error = std::move(io_err);
+                    return resp;
+                }
+            } else if (content_length_val.has_value()) {
+                size_t content_length = 0;
+                if (!parse_decimal_size(*content_length_val, content_length) ||
+                    content_length > kMaxHttpBodyBytes) {
+                    resp.error = "Invalid HTTP Content-Length header";
+                    return resp;
+                }
+                if (!read_exact_bytes(transport, buffer, content_length,
+                                      deadline, resp_body, io_err)) {
+                    resp.error = std::move(io_err);
+                    return resp;
+                }
+            } else {
+                // Read until EOF (Connection: close was sent)
+                if (buffer.size() > kMaxHttpBodyBytes) {
+                    resp.error = "HTTP response body exceeded maximum size";
+                    return resp;
+                }
+                resp_body = std::move(buffer);
+                buffer.clear();
+
+                char tmp[4096];
+                while (true) {
+                    if (resp_body.size() >= kMaxHttpBodyBytes) {
+                        resp.error = "HTTP response body exceeded maximum size";
+                        return resp;
+                    }
+                    bool eof = false;
+                    size_t to_read = std::min<size_t>(
+                        sizeof(tmp), kMaxHttpBodyBytes - resp_body.size());
+                    size_t n = transport.read_some(tmp, to_read, deadline, eof,
+                                                   io_err);
+                    if (n > 0) {
+                        resp_body.append(tmp, n);
+                        continue;
+                    }
+                    if (eof) {
+                        break;
+                    }
+                    resp.error = std::move(io_err);
+                    return resp;
+                }
+            }
+        }
+
+        resp.status_code = status_code;
+        resp.headers = std::move(parsed_headers);
+        resp.body = std::move(resp_body);
         return resp;
     }
 };
 
 std::unique_ptr<http_client> create_http_client() {
-    return std::make_unique<stub_http_client>();
+    return std::make_unique<socket_http_client>();
 }
 
 // =============================================================================
@@ -293,13 +1481,51 @@ std::unique_ptr<http_client> create_http_client() {
 
 struct pending_notification {
     std::string subscription_id;
+    resource_type resource_kind = resource_type::unknown;
     std::string resource_json;
     std::string resource_type;
     std::string resource_id;
+    std::string resource_version_id;
     std::chrono::system_clock::time_point created_at;
     uint32_t retry_count = 0;
     std::chrono::system_clock::time_point next_retry_at;
 };
+
+namespace {
+
+std::unique_ptr<fhir_resource> reconstruct_notification_resource(
+    const pending_notification& notification) {
+    std::unique_ptr<fhir_resource> parsed;
+    if (notification.resource_type == "ImagingStudy") {
+        parsed = imaging_study_resource::from_json(notification.resource_json);
+    } else if (notification.resource_type == "Patient") {
+        parsed = patient_resource::from_json(notification.resource_json);
+    } else if (notification.resource_type == "ServiceRequest") {
+        parsed = service_request_resource::from_json(notification.resource_json);
+    } else if (notification.resource_type == "Subscription") {
+        parsed = subscription_resource::from_json(notification.resource_json);
+    }
+
+    if (parsed) {
+        if (parsed->id().empty() && !notification.resource_id.empty()) {
+            parsed->set_id(notification.resource_id);
+        }
+        if (parsed->version_id().empty() &&
+            !notification.resource_version_id.empty()) {
+            parsed->set_version_id(notification.resource_version_id);
+        }
+        return parsed;
+    }
+
+    return std::make_unique<serialized_fhir_resource>(
+        notification.resource_kind,
+        notification.resource_type,
+        notification.resource_id,
+        notification.resource_version_id,
+        notification.resource_json);
+}
+
+}  // namespace
 
 class subscription_manager::impl {
 public:
@@ -309,16 +1535,21 @@ public:
         : storage_(std::move(storage)),
           client_(std::move(client)),
           config_(cfg),
-          running_(false) {}
+          running_(false),
+          accepting_notifications_(false) {}
 
     ~impl() {
         stop(false);
     }
 
     bool start() {
-        if (running_.exchange(true)) {
+        std::lock_guard lifecycle_lock(lifecycle_mutex_);
+        if (running_.load()) {
             return false;  // Already running
         }
+
+        accepting_notifications_.store(true);
+        running_.store(true);
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
         if (config_.executor) {
@@ -337,18 +1568,22 @@ public:
     }
 
     void stop(bool wait_for_pending) {
-        if (!running_.exchange(false)) {
+        std::lock_guard lifecycle_lock(lifecycle_mutex_);
+        if (!running_.load()) {
             return;  // Not running
         }
 
+        accepting_notifications_.store(false);
+
         if (wait_for_pending) {
-            // Wait for pending notifications
+            // Wait for queued and in-flight notifications while worker is active
             std::unique_lock lock(queue_mutex_);
             queue_cv_.wait_for(lock, std::chrono::seconds(10), [this] {
-                return pending_queue_.empty();
+                return pending_queue_.empty() && in_flight_deliveries_ == 0;
             });
         }
 
+        running_.store(false);
         queue_cv_.notify_all();
         retry_cv_.notify_all();
 
@@ -414,6 +1649,7 @@ public:
 
         // Update stats
         if (new_sub->status() == subscription_status::active) {
+            std::lock_guard stats_lock(stats_mutex_);
             ++stats_.active_subscriptions;
         }
 
@@ -475,9 +1711,11 @@ public:
         // Update stats
         if (existing->status() == subscription_status::active &&
             updated->status() != subscription_status::active) {
+            std::lock_guard stats_lock(stats_mutex_);
             --stats_.active_subscriptions;
         } else if (existing->status() != subscription_status::active &&
                    updated->status() == subscription_status::active) {
+            std::lock_guard stats_lock(stats_mutex_);
             ++stats_.active_subscriptions;
         }
 
@@ -497,6 +1735,7 @@ public:
         }
 
         if (existing->status() == subscription_status::active) {
+            std::lock_guard stats_lock(stats_mutex_);
             --stats_.active_subscriptions;
         }
 
@@ -523,7 +1762,8 @@ public:
     }
 
     void notify(const fhir_resource& resource) {
-        if (!config_.enabled || !running_.load()) {
+        if (!config_.enabled || !running_.load() ||
+            !accepting_notifications_.load()) {
             return;
         }
 
@@ -539,9 +1779,11 @@ public:
             // Create pending notification
             pending_notification notification;
             notification.subscription_id = sub->id();
+            notification.resource_kind = resource.type();
             notification.resource_json = resource.to_json();
             notification.resource_type = resource.type_name();
             notification.resource_id = resource.id();
+            notification.resource_version_id = resource.version_id();
             notification.created_at = std::chrono::system_clock::now();
             notification.retry_count = 0;
             notification.next_retry_at = notification.created_at;
@@ -550,6 +1792,7 @@ public:
             {
                 std::lock_guard lock(queue_mutex_);
                 pending_queue_.push(std::move(notification));
+                std::lock_guard stats_lock(stats_mutex_);
                 ++stats_.pending_notifications;
             }
             queue_cv_.notify_one();
@@ -567,6 +1810,7 @@ public:
     }
 
     subscription_manager_stats get_statistics() const {
+        std::lock_guard stats_lock(stats_mutex_);
         return stats_;
     }
 
@@ -595,10 +1839,20 @@ private:
 
                 notification = std::move(pending_queue_.front());
                 pending_queue_.pop();
-                --stats_.pending_notifications;
+                ++in_flight_deliveries_;
+                {
+                    std::lock_guard stats_lock(stats_mutex_);
+                    --stats_.pending_notifications;
+                }
             }
 
             deliver_notification(notification);
+
+            {
+                std::lock_guard lock(queue_mutex_);
+                --in_flight_deliveries_;
+            }
+            queue_cv_.notify_all();
         }
     }
 
@@ -635,6 +1889,7 @@ private:
                 {
                     std::lock_guard lock(queue_mutex_);
                     pending_queue_.push(std::move(notification));
+                    std::lock_guard stats_lock(stats_mutex_);
                     ++stats_.pending_notifications;
                 }
                 queue_cv_.notify_one();
@@ -671,27 +1926,43 @@ private:
         }
 
         // Deliver
-        ++stats_.total_notifications_sent;
+        {
+            std::lock_guard stats_lock(stats_mutex_);
+            ++stats_.total_notifications_sent;
+        }
 
-        auto response = client_->post(
-            channel.endpoint,
-            notification.resource_json,
-            headers,
-            config_.request_timeout);
+        http_client::response response;
+        if (!client_) {
+            response.status_code = 0;
+            response.error = "HTTP client is not configured";
+        } else {
+            response = client_->post(
+                channel.endpoint,
+                notification.resource_json,
+                headers,
+                config_.request_timeout);
+        }
 
         bool success = (response.status_code >= 200 && response.status_code < 300);
 
         if (success) {
-            ++stats_.successful_deliveries;
+            {
+                std::lock_guard stats_lock(stats_mutex_);
+                ++stats_.successful_deliveries;
+            }
 
-            // Invoke callback
-            std::lock_guard lock(callback_mutex_);
-            if (callback_) {
-                callback_(
-                    notification.subscription_id,
-                    *subscription_resource::from_json(notification.resource_json),
-                    delivery_status::completed,
-                    std::nullopt);
+            // Invoke callback outside callback_mutex_
+            subscription_event_callback cb;
+            {
+                std::lock_guard lock(callback_mutex_);
+                cb = callback_;
+            }
+            if (cb) {
+                auto event_resource = reconstruct_notification_resource(notification);
+                cb(notification.subscription_id,
+                   *event_resource,
+                   delivery_status::completed,
+                   std::nullopt);
             }
         } else {
             // Handle failure
@@ -714,16 +1985,9 @@ private:
                 }
             } else {
                 // Max retries reached
-                ++stats_.failed_deliveries;
-
-                // Invoke callback
-                std::lock_guard lock(callback_mutex_);
-                if (callback_) {
-                    callback_(
-                        notification.subscription_id,
-                        *subscription_resource::from_json(notification.resource_json),
-                        delivery_status::abandoned,
-                        error_msg);
+                {
+                    std::lock_guard stats_lock(stats_mutex_);
+                    ++stats_.failed_deliveries;
                 }
 
                 // Optionally set subscription to error state
@@ -731,8 +1995,24 @@ private:
                 if (existing) {
                     existing->set_status(subscription_status::error);
                     existing->set_error(error_msg);
-                    storage_->update(notification.subscription_id, *existing);
+                    (void)storage_->update(notification.subscription_id, *existing);
+                    std::lock_guard stats_lock(stats_mutex_);
                     --stats_.active_subscriptions;
+                }
+
+                // Invoke callback outside callback_mutex_
+                subscription_event_callback cb;
+                {
+                    std::lock_guard lock(callback_mutex_);
+                    cb = callback_;
+                }
+                if (cb) {
+                    auto event_resource =
+                        reconstruct_notification_resource(notification);
+                    cb(notification.subscription_id,
+                       *event_resource,
+                       delivery_status::abandoned,
+                       error_msg);
                 }
             }
         }
@@ -742,13 +2022,16 @@ private:
     std::unique_ptr<http_client> client_;
     delivery_config config_;
 
+    std::mutex lifecycle_mutex_;
     std::atomic<bool> running_;
+    std::atomic<bool> accepting_notifications_;
     std::thread delivery_thread_;
     std::thread retry_thread_;
 
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
     std::queue<pending_notification> pending_queue_;
+    size_t in_flight_deliveries_ = 0;
 
     std::mutex retry_mutex_;
     std::condition_variable retry_cv_;
@@ -758,6 +2041,7 @@ private:
     std::mutex callback_mutex_;
     subscription_event_callback callback_;
 
+    mutable std::mutex stats_mutex_;
     mutable subscription_manager_stats stats_;
 
 #ifndef PACS_BRIDGE_STANDALONE_BUILD
@@ -796,13 +2080,22 @@ private:
                 if (!pending_queue_.empty()) {
                     notification = std::move(pending_queue_.front());
                     pending_queue_.pop();
-                    --stats_.pending_notifications;
+                    ++in_flight_deliveries_;
+                    {
+                        std::lock_guard stats_lock(stats_mutex_);
+                        --stats_.pending_notifications;
+                    }
                     has_notification = true;
                 }
             }
 
             if (has_notification) {
                 deliver_notification(notification);
+                {
+                    std::lock_guard lock(queue_mutex_);
+                    --in_flight_deliveries_;
+                }
+                queue_cv_.notify_all();
             }
 
             // Reschedule for next iteration
@@ -852,6 +2145,7 @@ private:
                 {
                     std::lock_guard lock(queue_mutex_);
                     pending_queue_.push(std::move(notification));
+                    std::lock_guard stats_lock(stats_mutex_);
                     ++stats_.pending_notifications;
                 }
                 queue_cv_.notify_one();

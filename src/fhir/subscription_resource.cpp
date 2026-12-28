@@ -75,55 +75,69 @@ std::string to_lower(std::string_view str) {
 
 std::string extract_json_string(const std::string& json, const std::string& key) {
     std::string search = "\"" + key + "\"";
-    auto pos = json.find(search);
-    if (pos == std::string::npos) {
-        return "";
-    }
+    size_t search_from = 0;
 
-    pos += search.size();
+    while (true) {
+        auto pos = json.find(search, search_from);
+        if (pos == std::string::npos) {
+            return "";
+        }
 
-    while (pos < json.size() &&
-           (std::isspace(static_cast<unsigned char>(json[pos])) ||
-            json[pos] == ':')) {
-        ++pos;
-    }
+        pos += search.size();
 
-    if (pos >= json.size() || json[pos] != '"') {
-        return "";
-    }
-    ++pos;
-
-    std::string result;
-    while (pos < json.size() && json[pos] != '"') {
-        if (json[pos] == '\\' && pos + 1 < json.size()) {
+        while (pos < json.size() &&
+               std::isspace(static_cast<unsigned char>(json[pos]))) {
             ++pos;
-            switch (json[pos]) {
-                case 'n':
-                    result += '\n';
-                    break;
-                case 'r':
-                    result += '\r';
-                    break;
-                case 't':
-                    result += '\t';
-                    break;
-                case '"':
-                    result += '"';
-                    break;
-                case '\\':
-                    result += '\\';
-                    break;
-                default:
-                    result += json[pos];
-                    break;
-            }
-        } else {
-            result += json[pos];
+        }
+
+        if (pos >= json.size() || json[pos] != ':') {
+            search_from = pos;
+            continue;
         }
         ++pos;
-    }
 
-    return result;
+        while (pos < json.size() &&
+               std::isspace(static_cast<unsigned char>(json[pos]))) {
+            ++pos;
+        }
+
+        if (pos >= json.size() || json[pos] != '"') {
+            return "";
+        }
+        ++pos;
+
+        std::string result;
+        while (pos < json.size() && json[pos] != '"') {
+            if (json[pos] == '\\' && pos + 1 < json.size()) {
+                ++pos;
+                switch (json[pos]) {
+                    case 'n':
+                        result += '\n';
+                        break;
+                    case 'r':
+                        result += '\r';
+                        break;
+                    case 't':
+                        result += '\t';
+                        break;
+                    case '"':
+                        result += '"';
+                        break;
+                    case '\\':
+                        result += '\\';
+                        break;
+                    default:
+                        result += json[pos];
+                        break;
+                }
+            } else {
+                result += json[pos];
+            }
+            ++pos;
+        }
+
+        return result;
+    }
 }
 
 std::vector<std::string> extract_json_string_array(

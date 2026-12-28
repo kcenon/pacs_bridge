@@ -181,6 +181,12 @@ public:
 
 /**
  * @brief Create default HTTP client implementation
+ *
+ * Creates an HTTP/1.1 client for REST-hook notification delivery supporting
+ * `http://` over TCP sockets and `https://` over OpenSSL TLS 1.2+ with peer
+ * certificate verification when built with `PACS_BRIDGE_HAS_OPENSSL`.
+ * Returns a response with `status_code == 0` and `error` populated on invalid
+ * URLs, unsupported schemes, missing TLS support, timeouts, or transport errors.
  */
 [[nodiscard]] std::unique_ptr<http_client> create_http_client();
 
@@ -277,7 +283,7 @@ struct subscription_manager_stats {
 class subscription_manager {
 public:
     /**
-     * @brief Constructor
+     * @brief Constructor using the default HTTP/HTTPS client from create_http_client()
      * @param storage Subscription storage backend
      * @param delivery_cfg Delivery configuration
      */
