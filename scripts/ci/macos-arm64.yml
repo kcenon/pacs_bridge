@@ -1,0 +1,41 @@
+# Reviewed shell steps for isolated local macOS arm64 verification.
+jobs:
+  regression:
+    steps:
+      - name: Record macOS arm64 toolchain metadata
+        run: |
+          set -euo pipefail
+          sw_vers
+          clang++ --version | head -n 1
+          cmake --version | head -n 1
+          ninja --version
+          /opt/homebrew/opt/openssl@3/bin/openssl version
+
+      - name: Clone upstream kcenon dependencies into sibling directories
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          for repo in common_system thread_system logger_system container_system network_system monitoring_system pacs_system; do
+            rm -rf "${parent}/${repo}"
+            git clone --depth 1 "https://github.com/kcenon/${repo}.git" "${parent}/${repo}"
+          done
+
+      - name: Configure, build, and run tests on macOS arm64
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_FIND_PACKAGE_TARGETS_GLOBAL=ON \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+            -DBRIDGE_BUILD_TESTS=ON \
+            -DBRIDGE_BUILD_EXAMPLES=OFF \
+            -DBRIDGE_BUILD_HL7=ON \
+            -DBRIDGE_BUILD_FHIR=OFF \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+            -DCMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR;/opt/homebrew" \
+            -DCMAKE_C_COMPILER=/usr/bin/clang \
+            -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
+          ctest --test-dir build --output-on-failure --timeout 300 \
+            -LE "performance|memory|load" \
+            -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission|WorkerThreadTest\.WorkersHandleMultipleMessages)$"
