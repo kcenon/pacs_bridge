@@ -44,4 +44,5 @@ ctest --preset standalone --output-on-failure
 - **README discipline:** Keep `README.md` and `README.kr.md` under 300 physical lines, follow `docs/contributing/README_POLICY.md`, and verify with `python3 scripts/readme_lint.py README.md README.kr.md` and `python3 -m unittest discover -s scripts/tests -p 'test_readme_lint.py'`.
 - **Diagrams:** Use declarative SVGs in `docs/assets/diagrams/` (`*-dark.svg` + light `.svg`) embedded via `<picture>` tags; active Mermaid code blocks must remain `0`.
 - **Branching:** Feature PRs squash-merge into `develop`; `develop` promotes to `main` via merge commit (`gh pr merge --merge`). Never direct-push to `main` or `develop`.
+- **Local macOS verification:** Ready same-repository PRs into `develop` and `develop -> main` promotions verify `scripts/ci/macos-arm64.yml` locally via `kcenon-ci run --repo pacs_bridge --pr <number> --merge-sha <sha> --publish` and `.github/workflows/local-macos.yml`. Hosted macOS is reserved for `v*` release tags.
 - **Scope constraint for doc updates:** Do not modify C++ sources, CMake logic, or `vcpkg-configuration.json` when performing documentation tasks.

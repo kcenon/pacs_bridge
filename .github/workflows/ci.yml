@@ -67,8 +67,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run macos-15 hosted build only on main targets or manual dispatch
-        include: ${{ fromJSON(((github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch') && '[{"os":"ubuntu-24.04","compiler":"gcc"},{"os":"ubuntu-24.04","compiler":"clang"},{"os":"macos-15","compiler":"clang"},{"os":"windows-2022","compiler":"msvc"}]') || '[{"os":"ubuntu-24.04","compiler":"gcc"},{"os":"ubuntu-24.04","compiler":"clang"},{"os":"windows-2022","compiler":"msvc"}]') }}
+        # macOS arm64 builds run via local-macos.yml and scripts/ci/macos-arm64.yml.
+        include:
+          - os: ubuntu-24.04
+            compiler: gcc
+          - os: ubuntu-24.04
+            compiler: clang
+          - os: windows-2022
+            compiler: msvc
 
     steps:
     - name: Checkout pacs_bridge
@@ -142,11 +148,6 @@ jobs:
           # Clang + libc++ for full C++23 support (std::expected)
           sudo apt install -y clang lld libc++-dev libc++abi-dev
         fi
-
-    - name: Install dependencies (macOS)
-      if: runner.os == 'macOS'
-      run: |
-        brew install ninja pkg-config sqlite3 openssl@3 googletest fmt
 
     - name: Setup MSVC (Windows)
       if: runner.os == 'Windows'
