@@ -56,6 +56,35 @@ struct parser_options {
 
     /** Character set for decoding (empty = assume ASCII/UTF-8) */
     std::string character_set;
+
+    /** Maximum number of segments per message */
+    size_t max_segments = HL7_MAX_SEGMENTS;
+
+    /** Maximum number of fields per segment */
+    size_t max_fields_per_segment = HL7_MAX_FIELDS_PER_SEGMENT;
+
+    /** Maximum number of repetitions per field */
+    size_t max_repetitions_per_field = HL7_MAX_REPETITIONS_PER_FIELD;
+
+    /** Maximum number of components per field repetition */
+    size_t max_components_per_field = HL7_MAX_COMPONENTS_PER_FIELD;
+
+    /** Maximum number of subcomponents per component */
+    size_t max_subcomponents_per_component = HL7_MAX_SUBCOMPONENTS_PER_COMPONENT;
+
+    /** Convert parser options to low-level structural parse limits */
+    [[nodiscard]] hl7_parse_limits to_limits() const noexcept {
+        hl7_parse_limits limits;
+        limits.max_message_size = max_message_size;
+        limits.max_segment_length = max_segment_length;
+        limits.max_segments = max_segments;
+        limits.max_fields_per_segment = max_fields_per_segment;
+        limits.max_repetitions_per_field = max_repetitions_per_field;
+        limits.max_components_per_field = max_components_per_field;
+        limits.max_subcomponents_per_component = max_subcomponents_per_component;
+        limits.allow_lf_terminator = allow_lf_terminator;
+        return limits;
+    }
 };
 
 // =============================================================================
@@ -300,6 +329,18 @@ public:
         std::string_view segment_data, const hl7_encoding_characters& encoding);
 
     /**
+     * @brief Parse a single segment enforcing structural limits
+     *
+     * @param segment_data Segment string (single line)
+     * @param encoding Encoding characters
+     * @param limits Structural limits to enforce
+     * @return Parsed segment or error
+     */
+    [[nodiscard]] static Result<hl7_segment> parse_segment(
+        std::string_view segment_data, const hl7_encoding_characters& encoding,
+        const hl7_parse_limits& limits);
+
+    /**
      * @brief Split message into segment strings
      *
      * @param data Raw message data
@@ -307,6 +348,16 @@ public:
      */
     [[nodiscard]] static std::vector<std::string_view> split_segments(
         std::string_view data);
+
+    /**
+     * @brief Split message into segment strings enforcing structural limits
+     *
+     * @param data Raw message data
+     * @param limits Structural limits to enforce
+     * @return Vector of segment strings or error if limits are exceeded
+     */
+    [[nodiscard]] static Result<std::vector<std::string_view>> split_segments(
+        std::string_view data, const hl7_parse_limits& limits);
 
 private:
     class impl;

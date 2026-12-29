@@ -143,6 +143,17 @@ public:
     [[nodiscard]] static hl7_component parse(
         std::string_view data, const hl7_encoding_characters& encoding);
 
+    /**
+     * @brief Parse from HL7 string enforcing structural limits
+     * @param data Component data
+     * @param encoding Encoding characters
+     * @param limits Structural limits to enforce
+     * @return Parsed component or error if limits are exceeded
+     */
+    [[nodiscard]] static std::expected<hl7_component, hl7_error> parse(
+        std::string_view data, const hl7_encoding_characters& encoding,
+        const hl7_parse_limits& limits);
+
     /** Implicit conversion to string_view (gets first subcomponent value) */
     [[nodiscard]] operator std::string_view() const noexcept { return value(); }
 
@@ -238,6 +249,17 @@ public:
      */
     [[nodiscard]] static hl7_field parse(std::string_view data,
                                           const hl7_encoding_characters& encoding);
+
+    /**
+     * @brief Parse from HL7 string enforcing structural limits
+     * @param data Field data
+     * @param encoding Encoding characters
+     * @param limits Structural limits to enforce
+     * @return Parsed field or error if limits are exceeded
+     */
+    [[nodiscard]] static std::expected<hl7_field, hl7_error> parse(
+        std::string_view data, const hl7_encoding_characters& encoding,
+        const hl7_parse_limits& limits);
 
     /** Implicit conversion to string_view */
     [[nodiscard]] operator std::string_view() const noexcept { return value(); }
@@ -342,6 +364,17 @@ public:
      */
     [[nodiscard]] static std::expected<hl7_segment, hl7_error> parse(
         std::string_view data, const hl7_encoding_characters& encoding);
+
+    /**
+     * @brief Parse from HL7 string enforcing structural limits
+     * @param data Segment data (single line)
+     * @param encoding Encoding characters
+     * @param limits Structural limits to enforce
+     * @return Parsed segment or error if limits are exceeded
+     */
+    [[nodiscard]] static std::expected<hl7_segment, hl7_error> parse(
+        std::string_view data, const hl7_encoding_characters& encoding,
+        const hl7_parse_limits& limits);
 
     /**
      * @brief Check if this is an MSH segment
@@ -461,6 +494,16 @@ public:
         std::string_view data);
 
     /**
+     * @brief Parse HL7 message from string enforcing structural limits
+     *
+     * @param data Raw HL7 message data
+     * @param limits Structural limits to enforce
+     * @return Parsed message or error
+     */
+    [[nodiscard]] static std::expected<hl7_message, hl7_error> parse(
+        std::string_view data, const hl7_parse_limits& limits);
+
+    /**
      * @brief Parse with specific encoding
      *
      * @param data Raw HL7 message data
@@ -469,6 +512,18 @@ public:
      */
     [[nodiscard]] static std::expected<hl7_message, hl7_error> parse(
         std::string_view data, const hl7_encoding_characters& encoding);
+
+    /**
+     * @brief Parse with specific encoding and structural limits
+     *
+     * @param data Raw HL7 message data
+     * @param encoding Encoding characters to use
+     * @param limits Structural limits to enforce
+     * @return Parsed message or error
+     */
+    [[nodiscard]] static std::expected<hl7_message, hl7_error> parse(
+        std::string_view data, const hl7_encoding_characters& encoding,
+        const hl7_parse_limits& limits);
 
     // =========================================================================
     // Serialization

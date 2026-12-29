@@ -105,7 +105,7 @@ validation_result input_validator::validate(std::string_view message) const {
 
     // Extract and validate MSH segment
     if (pimpl_->config_.validate_msh) {
-        auto msh_end = message.find(HL7_SEGMENT_DELIMITER);
+        auto msh_end = message.find_first_of("\r\n");
         std::string_view msh_segment = (msh_end != std::string_view::npos)
             ? message.substr(0, msh_end)
             : message;
@@ -176,39 +176,106 @@ input_validator::validate_structure(std::string_view message) const {
             "Invalid field delimiter after MSH");
     }
 
-    // Count segments
+    // Single-pass scan enforcing segment count (CR and LF), per-segment
+    // field counts, field lengths, and control character rules
+    constexpr size_t kMaxWarnings = 16;
     size_t segment_count = 1;
-    for (char c : message) {
-        if (c == HL7_SEGMENT_DELIMITER) {
-            ++segment_count;
-        }
-    }
-    result.segment_count = segment_count;
+    size_t delimiter_count = 0;
+    bool in_segment = true;
+    bool is_msh_segment = true;
+    size_t current_field_count = 1;
+    size_t current_field_len = 0;
 
-    if (segment_count > pimpl_->config_.max_segment_count) {
-        return validation_result::failure(
-            validation_error::invalid_hl7_structure,
-            "Too many segments: " + std::to_string(segment_count));
-    }
-
-    // Check for prohibited control characters (except allowed ones)
     for (size_t i = 0; i < message.size(); ++i) {
-        unsigned char c = static_cast<unsigned char>(message[i]);
-        // Allow: CR (0x0D), LF (0x0A), Tab (0x09), and printable ASCII
-        if (c < 0x09 || (c > 0x0D && c < 0x20 && c != 0x1B)) {
-            // 0x1B (ESC) is sometimes used in HL7 for escape sequences
-            if (c == 0x00 && pimpl_->config_.strip_null_bytes) {
-                result.warnings.push_back("Null byte detected at position " +
-                                          std::to_string(i));
-                continue;
+        const unsigned char uc = static_cast<unsigned char>(message[i]);
+
+        // Check for prohibited control characters (except allowed ones)
+        if (uc < 0x09 || (uc > 0x0D && uc < 0x20 && uc != 0x1B)) {
+            if (uc == 0x00 && pimpl_->config_.strip_null_bytes) {
+                if (result.warnings.size() < kMaxWarnings) {
+                    result.warnings.push_back(
+                        "Null byte detected at position " + std::to_string(i));
+                }
+            } else {
+                return validation_result::failure(
+                    validation_error::prohibited_characters,
+                    "Prohibited control character at position " +
+                        std::to_string(i),
+                    "byte=" + std::to_string(static_cast<int>(uc)));
             }
-            return validation_result::failure(
-                validation_error::prohibited_characters,
-                "Prohibited control character at position " + std::to_string(i),
-                "byte=" + std::to_string(static_cast<int>(c)));
+        }
+
+        const char c = message[i];
+        if (c == HL7_SEGMENT_DELIMITER || c == '\n') {
+            if (c == HL7_SEGMENT_DELIMITER && i + 1 < message.size() &&
+                message[i + 1] == '\n') {
+                ++i;  // Treat CRLF as a single segment delimiter
+            }
+            ++delimiter_count;
+            if (delimiter_count > pimpl_->config_.max_segment_count) {
+                result.segment_count = segment_count;
+                return validation_result::failure(
+                    validation_error::invalid_hl7_structure,
+                    "Too many segments: " + std::to_string(delimiter_count));
+            }
+            in_segment = false;
+            is_msh_segment = false;
+            current_field_count = 0;
+            current_field_len = 0;
+            continue;
+        }
+
+        if (!in_segment) {
+            ++segment_count;
+            if (segment_count > pimpl_->config_.max_segment_count) {
+                result.segment_count = segment_count;
+                return validation_result::failure(
+                    validation_error::invalid_hl7_structure,
+                    "Too many segments: " + std::to_string(segment_count));
+            }
+            in_segment = true;
+            is_msh_segment = false;
+            current_field_count = 0;
+            current_field_len = 0;
+        }
+
+        if (c == HL7_FIELD_DELIMITER) {
+            ++current_field_count;
+            if (current_field_count > pimpl_->config_.max_fields_per_segment) {
+                if (is_msh_segment) {
+                    return validation_result::failure(
+                        validation_error::invalid_msh_fields,
+                        "MSH segment exceeds maximum field count",
+                        "MSH");
+                }
+                return validation_result::failure(
+                    validation_error::invalid_hl7_structure,
+                    "Segment exceeds maximum field count at segment " +
+                        std::to_string(segment_count),
+                    "segment[" + std::to_string(segment_count - 1) + "]");
+            }
+            current_field_len = 0;
+        } else {
+            ++current_field_len;
+            if (current_field_len > pimpl_->config_.max_field_length) {
+                if (is_msh_segment) {
+                    return validation_result::failure(
+                        validation_error::invalid_msh_fields,
+                        "Field exceeds maximum length at MSH-" +
+                            std::to_string(current_field_count),
+                        "MSH-" + std::to_string(current_field_count));
+                }
+                return validation_result::failure(
+                    validation_error::invalid_hl7_structure,
+                    "Field exceeds maximum length in segment " +
+                        std::to_string(segment_count),
+                    "segment[" + std::to_string(segment_count - 1) +
+                        "].field[" + std::to_string(current_field_count) + "]");
+            }
         }
     }
 
+    result.segment_count = segment_count;
     result.valid = true;
     return result;
 }
@@ -217,47 +284,61 @@ validation_result
 input_validator::validate_msh(std::string_view msh_segment) const {
     validation_result result;
 
-    // Split MSH into fields
-    std::vector<std::string_view> fields;
+    // Scan MSH fields without unbounded vector allocation
+    std::array<std::string_view, 12> msh_fields{};
+    size_t field_count = 0;
     size_t start = 0;
-    size_t pos = 0;
 
-    while (pos < msh_segment.size()) {
-        if (msh_segment[pos] == HL7_FIELD_DELIMITER) {
-            fields.push_back(msh_segment.substr(start, pos - start));
-            start = pos + 1;
+    while (true) {
+        const size_t sep = msh_segment.find(HL7_FIELD_DELIMITER, start);
+        const std::string_view field_sv =
+            (sep == std::string_view::npos)
+                ? msh_segment.substr(start)
+                : msh_segment.substr(start, sep - start);
+
+        ++field_count;
+        if (field_count > pimpl_->config_.max_fields_per_segment) {
+            return validation_result::failure(
+                validation_error::invalid_msh_fields,
+                "MSH segment exceeds maximum field count",
+                "MSH");
         }
-        ++pos;
+
+        if (field_sv.size() > pimpl_->config_.max_field_length) {
+            return validation_result::failure(
+                validation_error::invalid_msh_fields,
+                "Field exceeds maximum length at MSH-" +
+                    std::to_string(field_count),
+                "MSH-" + std::to_string(field_count));
+        }
+
+        if (field_count <= msh_fields.size()) {
+            msh_fields[field_count - 1] = field_sv;
+        }
+
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        start = sep + 1;
     }
-    fields.push_back(msh_segment.substr(start));
 
     // MSH needs at least 12 fields for basic validation
-    if (fields.size() < 12) {
+    if (field_count < 12) {
         return validation_result::failure(
             validation_error::invalid_msh_fields,
-            "MSH segment has insufficient fields: " + std::to_string(fields.size()));
+            "MSH segment has insufficient fields: " +
+                std::to_string(field_count));
     }
 
     // Extract key fields (field numbering: MSH-1 is the delimiter itself)
-    // fields[0] = "MSH", fields[1] = encoding characters, fields[2] = MSH-3, etc.
-    if (fields.size() > 2) {
-        result.sending_app = std::string(fields[2]);
-    }
-    if (fields.size() > 3) {
-        result.sending_facility = std::string(fields[3]);
-    }
-    if (fields.size() > 4) {
-        result.receiving_app = std::string(fields[4]);
-    }
-    if (fields.size() > 5) {
-        result.receiving_facility = std::string(fields[5]);
-    }
-    if (fields.size() > 8) {
-        result.message_type = std::string(fields[8]);
-    }
-    if (fields.size() > 9) {
-        result.message_control_id = std::string(fields[9]);
-    }
+    // msh_fields[0] = "MSH", msh_fields[1] = encoding characters,
+    // msh_fields[2] = MSH-3, etc.
+    result.sending_app = std::string(msh_fields[2]);
+    result.sending_facility = std::string(msh_fields[3]);
+    result.receiving_app = std::string(msh_fields[4]);
+    result.receiving_facility = std::string(msh_fields[5]);
+    result.message_type = std::string(msh_fields[8]);
+    result.message_control_id = std::string(msh_fields[9]);
 
     // Validate sending application whitelist
     if (!pimpl_->config_.allowed_sending_apps.empty() && result.sending_app) {
@@ -271,34 +352,44 @@ input_validator::validate_msh(std::string_view msh_segment) const {
     }
 
     // Validate sending facility whitelist
-    if (!pimpl_->config_.allowed_sending_facilities.empty() && result.sending_facility) {
-        if (pimpl_->config_.allowed_sending_facilities.find(*result.sending_facility) ==
+    if (!pimpl_->config_.allowed_sending_facilities.empty() &&
+        result.sending_facility) {
+        if (pimpl_->config_.allowed_sending_facilities.find(
+                *result.sending_facility) ==
             pimpl_->config_.allowed_sending_facilities.end()) {
             return validation_result::failure(
                 validation_error::invalid_application_id,
-                "Sending facility not in whitelist: " + *result.sending_facility,
+                "Sending facility not in whitelist: " +
+                    *result.sending_facility,
                 "MSH-4");
         }
     }
 
     // Validate receiving application whitelist
-    if (!pimpl_->config_.allowed_receiving_apps.empty() && result.receiving_app) {
-        if (pimpl_->config_.allowed_receiving_apps.find(*result.receiving_app) ==
+    if (!pimpl_->config_.allowed_receiving_apps.empty() &&
+        result.receiving_app) {
+        if (pimpl_->config_.allowed_receiving_apps.find(
+                *result.receiving_app) ==
             pimpl_->config_.allowed_receiving_apps.end()) {
             return validation_result::failure(
                 validation_error::invalid_application_id,
-                "Receiving application not in whitelist: " + *result.receiving_app,
+                "Receiving application not in whitelist: " +
+                    *result.receiving_app,
                 "MSH-5");
         }
     }
 
-    // Check field lengths
-    for (size_t i = 0; i < fields.size(); ++i) {
-        if (fields[i].size() > pimpl_->config_.max_field_length) {
+    // Validate receiving facility whitelist
+    if (!pimpl_->config_.allowed_receiving_facilities.empty() &&
+        result.receiving_facility) {
+        if (pimpl_->config_.allowed_receiving_facilities.find(
+                *result.receiving_facility) ==
+            pimpl_->config_.allowed_receiving_facilities.end()) {
             return validation_result::failure(
-                validation_error::invalid_msh_fields,
-                "Field exceeds maximum length at MSH-" + std::to_string(i + 1),
-                "MSH-" + std::to_string(i + 1));
+                validation_error::invalid_application_id,
+                "Receiving facility not in whitelist: " +
+                    *result.receiving_facility,
+                "MSH-6");
         }
     }
 

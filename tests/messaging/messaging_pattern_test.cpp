@@ -570,3 +570,57 @@ TEST_F(MessagingPatternTest, CreateConditionalStage) {
     EXPECT_TRUE(result.success);
     EXPECT_TRUE(processor_called.load());
 }
+
+TEST_F(MessagingPatternTest, PipelineRejectsRawDelimiterBomb) {
+    hl7_pipeline pipeline;
+    (void)pipeline.add_stage("accept", "Accept",
+        [](const hl7_message&) { return stage_result::ok(); });
+
+    const std::string msh =
+        "MSH|^~\\&|TEST_APP|TEST_FAC|PACS|RAD|20240115103000||ADT^A01|MSG1|P|2.4\r";
+
+    // 9 MB pipe bomb
+    std::string pipe_bomb = msh + "PID|";
+    pipe_bomb.append(9 * 1024 * 1024, '|');
+    pipe_bomb.push_back('\r');
+
+    auto t0 = std::chrono::steady_clock::now();
+    auto pipe_res = pipeline.process(std::string_view(pipe_bomb));
+    auto pipe_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0);
+    EXPECT_FALSE(pipe_res.has_value());
+    EXPECT_EQ(pipe_res.error(), pipeline_error::stage_failed);
+    EXPECT_LT(pipe_ms.count(), 500);
+
+    // 9 MB LF bomb
+    std::string lf_bomb = msh;
+    lf_bomb.append(9 * 1024 * 1024, '\n');
+    t0 = std::chrono::steady_clock::now();
+    auto lf_res = pipeline.process(std::string_view(lf_bomb));
+    auto lf_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0);
+    EXPECT_FALSE(lf_res.has_value());
+    EXPECT_EQ(lf_res.error(), pipeline_error::stage_failed);
+    EXPECT_LT(lf_ms.count(), 500);
+
+    // > 64 KiB single segment
+    std::string long_seg = msh + "OBX|1|TX|NOTE||" + std::string(65537, 'X') + "\r";
+    auto seg_res = pipeline.process(std::string_view(long_seg));
+    EXPECT_FALSE(seg_res.has_value());
+    EXPECT_EQ(seg_res.error(), pipeline_error::stage_failed);
+}
+
+TEST_F(MessagingPatternTest, PipelineAcceptsValidRawMessage) {
+    hl7_pipeline pipeline;
+    (void)pipeline.add_stage("accept", "Accept",
+        [](const hl7_message&) { return stage_result::ok(); });
+
+    const std::string valid_raw =
+        "MSH|^~\\&|TEST_APP|TEST_FAC|PACS|RAD|20240115103000||ORU^R01|MSG2|P|2.4\r"
+        "PID|1||12345^^^HOSP^MR||DOE^JOHN\r"
+        "OBX|1|TX|NOTE||Patient had CAT scan and status update||||||F\r";
+
+    auto res = pipeline.process(std::string_view(valid_raw));
+    ASSERT_TRUE(res.has_value());
+    EXPECT_EQ(res->control_id(), "MSG2");
+}

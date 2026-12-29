@@ -8,11 +8,14 @@
 
 #include "pacs/bridge/messaging/hl7_message_bus.h"
 #include "pacs/bridge/protocol/hl7/hl7_parser.h"
+#include "pacs/bridge/security/input_validator.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <exception>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <unordered_map>
 #include <map>
@@ -282,25 +285,57 @@ public:
                 }
                 const auto& raw = std::get<std::string>(raw_opt->data);
 
-                static thread_local hl7::hl7_parser parser;
-                auto parse_result = parser.parse(raw);
-                if (!parse_result.is_ok()) {
-                    return kcenon::common::ok();
-                }
+                try {
+                    static thread_local security::input_validator validator = [] {
+                        security::validation_config cfg;
+                        cfg.detect_sql_injection = false;
+                        cfg.detect_command_injection = false;
+                        return security::input_validator(cfg);
+                    }();
 
-                const auto& sub_info = it->second;
+                    auto validation = validator.validate(raw);
+                    if (!validation.valid) {
+                        if (config_.enable_statistics) {
+                            std::unique_lock stats_lock(stats_mutex_);
+                            stats_.messages_failed++;
+                        }
+                        return kcenon::common::ok();
+                    }
 
-                // Apply filter
-                if (sub_info.filter && !sub_info.filter(parse_result.value())) {
-                    return kcenon::common::ok();
-                }
+                    static thread_local hl7::hl7_parser parser;
+                    auto parse_result = parser.parse(raw);
+                    if (!parse_result.is_ok()) {
+                        if (config_.enable_statistics) {
+                            std::unique_lock stats_lock(stats_mutex_);
+                            stats_.messages_failed++;
+                        }
+                        return kcenon::common::ok();
+                    }
 
-                // Invoke callback
-                auto cb_result = sub_info.callback(parse_result.value());
+                    const auto& sub_info = it->second;
 
-                if (config_.enable_statistics) {
-                    std::unique_lock stats_lock(stats_mutex_);
-                    stats_.messages_delivered++;
+                    // Apply filter
+                    if (sub_info.filter && !sub_info.filter(parse_result.value())) {
+                        return kcenon::common::ok();
+                    }
+
+                    // Invoke callback
+                    auto cb_result = sub_info.callback(parse_result.value());
+
+                    if (config_.enable_statistics) {
+                        std::unique_lock stats_lock(stats_mutex_);
+                        stats_.messages_delivered++;
+                    }
+                } catch (const std::bad_alloc&) {
+                    if (config_.enable_statistics) {
+                        std::unique_lock stats_lock(stats_mutex_);
+                        stats_.messages_failed++;
+                    }
+                } catch (const std::exception&) {
+                    if (config_.enable_statistics) {
+                        std::unique_lock stats_lock(stats_mutex_);
+                        stats_.messages_failed++;
+                    }
                 }
 
                 return kcenon::common::ok();

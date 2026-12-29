@@ -165,6 +165,9 @@ struct validation_config {
 
     /** Normalize line endings to CR */
     bool normalize_line_endings = true;
+
+    /** Maximum allowed fields per segment */
+    size_t max_fields_per_segment = 512;
 };
 
 // =============================================================================

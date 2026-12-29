@@ -9,11 +9,105 @@
 #include "pacs/bridge/tracing/trace_manager.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <sstream>
 
 namespace pacs::bridge::hl7 {
+
+namespace {
+
+[[nodiscard]] constexpr bool is_limit_error(hl7_error error) noexcept {
+    return error == hl7_error::message_too_large ||
+           error == hl7_error::segment_too_long ||
+           error == hl7_error::validation_failed;
+}
+
+[[nodiscard]] size_t find_segment_terminator(std::string_view data,
+                                             bool allow_lf) noexcept {
+    return allow_lf ? data.find_first_of("\r\n")
+                    : data.find(HL7_SEGMENT_TERMINATOR);
+}
+
+[[nodiscard]] Result<hl7_message_header> extract_header_bounded(
+    std::string_view data, size_t max_segment_length) {
+    auto encoding_result = hl7_parser::extract_encoding(data);
+    if (!encoding_result.is_ok()) {
+        return encoding_result.error();
+    }
+
+    size_t msh_end = data.find_first_of("\r\n");
+    if (msh_end == std::string_view::npos) {
+        msh_end = data.length();
+    }
+    if (msh_end > max_segment_length) {
+        return to_error_info(hl7_error::segment_too_long);
+    }
+
+    const auto& enc = encoding_result.value();
+    const std::string_view msh_line = data.substr(0, msh_end);
+
+    // Extract only MSH-1..MSH-12 directly without allocating a full field vector
+    std::array<std::string_view, 12> fields{};
+    fields[0] = msh_line.substr(3, 1);
+
+    size_t field_idx = 1;
+    size_t pos = 4;
+    while (pos < msh_line.size() && field_idx < fields.size()) {
+        const size_t sep = msh_line.find(enc.field_separator, pos);
+        if (sep == std::string_view::npos) {
+            fields[field_idx++] = msh_line.substr(pos);
+            break;
+        }
+        fields[field_idx++] = msh_line.substr(pos, sep - pos);
+        pos = sep + 1;
+    }
+
+    hl7_message_header header;
+    header.encoding = enc;
+    header.sending_application = std::string(fields[2]);
+    header.sending_facility = std::string(fields[3]);
+    header.receiving_application = std::string(fields[4]);
+    header.receiving_facility = std::string(fields[5]);
+
+    if (auto ts = hl7_timestamp::parse(fields[6])) {
+        header.timestamp = *ts;
+    }
+
+    header.security = std::string(fields[7]);
+
+    const std::string_view msh9 = fields[8];
+    if (!msh9.empty()) {
+        const size_t c1 = msh9.find(enc.component_separator);
+        if (c1 == std::string_view::npos) {
+            header.type_string = std::string(msh9);
+        } else {
+            header.type_string = std::string(msh9.substr(0, c1));
+            const size_t c2 = msh9.find(enc.component_separator, c1 + 1);
+            if (c2 == std::string_view::npos) {
+                header.trigger_event = std::string(msh9.substr(c1 + 1));
+            } else {
+                header.trigger_event =
+                    std::string(msh9.substr(c1 + 1, c2 - (c1 + 1)));
+                const size_t c3 = msh9.find(enc.component_separator, c2 + 1);
+                header.message_structure = std::string(
+                    (c3 == std::string_view::npos)
+                        ? msh9.substr(c2 + 1)
+                        : msh9.substr(c2 + 1, c3 - (c2 + 1)));
+            }
+        }
+        header.type = parse_message_type(header.type_string);
+    }
+
+    header.message_control_id = std::string(fields[9]);
+    header.processing_id = std::string(fields[10]);
+    header.version_id = std::string(fields[11]);
+
+    return header;
+}
+
+}  // namespace
 
 // =============================================================================
 // hl7_parser::impl
@@ -49,25 +143,55 @@ Result<hl7_message> hl7_parser::parse(
 
     auto start = std::chrono::steady_clock::now();
 
+    // Size check before preprocessing to prevent stripping bombs
+    if (data.size() > pimpl_->options_.max_message_size) {
+        span.set_error("HL7 parsing failed");
+        return to_error_info(hl7_error::message_too_large);
+    }
+
     // Preprocessing
     std::string_view processed = data;
 
-    // Strip trailing whitespace if enabled
+    // Strip trailing whitespace if enabled while guarding against padding floods
     if (pimpl_->options_.strip_trailing_whitespace) {
+        size_t stripped_bytes = 0;
+        size_t stripped_terminators = 0;
         while (!processed.empty() &&
                (processed.back() == '\r' || processed.back() == '\n' ||
                 processed.back() == ' ')) {
-            processed = processed.substr(0, processed.size() - 1);
+            if (processed.back() == '\n') {
+                if (processed.size() >= 2 &&
+                    processed[processed.size() - 2] == '\r') {
+                    processed.remove_suffix(2);
+                    stripped_bytes += 2;
+                } else {
+                    processed.remove_suffix(1);
+                    stripped_bytes += 1;
+                }
+                ++stripped_terminators;
+            } else if (processed.back() == '\r') {
+                processed.remove_suffix(1);
+                stripped_bytes += 1;
+                ++stripped_terminators;
+            } else {
+                processed.remove_suffix(1);
+                stripped_bytes += 1;
+            }
+
+            if (stripped_terminators > pimpl_->options_.max_segments) {
+                span.set_error("HL7 parsing failed");
+                return to_error_info(hl7_error::message_too_large);
+            }
+            if (stripped_bytes > pimpl_->options_.max_segment_length) {
+                span.set_error("HL7 parsing failed");
+                return to_error_info(hl7_error::segment_too_long);
+            }
         }
     }
 
-    // Size checks
+    // Empty check after trimming
     if (processed.empty()) {
         return to_error_info(hl7_error::empty_message);
-    }
-
-    if (processed.size() > pimpl_->options_.max_message_size) {
-        return to_error_info(hl7_error::message_too_large);
     }
 
     // Extract encoding characters
@@ -113,7 +237,16 @@ Result<hl7_message> hl7_parser::parse(
 Result<hl7_message> hl7_parser::parse(
     std::string_view data, const hl7_encoding_characters& encoding,
     parse_details* details) const {
-    auto result = hl7_message::parse(data, encoding);
+    if (data.empty()) {
+        return to_error_info(hl7_error::empty_message);
+    }
+
+    if (data.size() > pimpl_->options_.max_message_size) {
+        return to_error_info(hl7_error::message_too_large);
+    }
+
+    auto result =
+        hl7_message::parse(data, encoding, pimpl_->options_.to_limits());
 
     if (result && details) {
         details->segment_count = result->segment_count();
@@ -181,52 +314,7 @@ Result<hl7_encoding_characters> hl7_parser::extract_encoding(
 
 Result<hl7_message_header> hl7_parser::extract_header(
     std::string_view data) {
-    // Parse just enough to get the header
-    auto encoding_result = extract_encoding(data);
-    if (!encoding_result.is_ok()) {
-        return encoding_result.error();
-    }
-
-    // Find end of MSH segment
-    size_t msh_end = data.find(HL7_SEGMENT_TERMINATOR);
-    if (msh_end == std::string_view::npos) {
-        msh_end = data.length();
-    }
-
-    // Parse MSH segment with zero-copy segment_ref
-    performance::hl7_encoding_chars zc_enc;
-    zc_enc.field_separator = encoding_result.value().field_separator;
-    zc_enc.component_separator = encoding_result.value().component_separator;
-    zc_enc.repetition_separator = encoding_result.value().repetition_separator;
-    zc_enc.escape_char = encoding_result.value().escape_character;
-    zc_enc.subcomponent_separator = encoding_result.value().subcomponent_separator;
-
-    performance::segment_ref msh(data.substr(0, msh_end), zc_enc);
-
-    // Build header from MSH
-    hl7_message_header header;
-    header.encoding = encoding_result.value();
-    header.sending_application = std::string(msh.field(3).get());
-    header.sending_facility = std::string(msh.field(4).get());
-    header.receiving_application = std::string(msh.field(5).get());
-    header.receiving_facility = std::string(msh.field(6).get());
-
-    if (auto ts = hl7_timestamp::parse(msh.field(7).get())) {
-        header.timestamp = *ts;
-    }
-
-    header.security = std::string(msh.field(8).get());
-
-    header.type_string = std::string(msh.component(9, 1).get());
-    header.type = parse_message_type(header.type_string);
-    header.trigger_event = std::string(msh.component(9, 2).get());
-    header.message_structure = std::string(msh.component(9, 3).get());
-
-    header.message_control_id = std::string(msh.field(10).get());
-    header.processing_id = std::string(msh.field(11).get());
-    header.version_id = std::string(msh.field(12).get());
-
-    return header;
+    return extract_header_bounded(data, HL7_MAX_SEGMENT_LENGTH);
 }
 
 bool hl7_parser::looks_like_hl7(std::string_view data) noexcept {
@@ -352,7 +440,13 @@ void hl7_parser::set_options(const parser_options& options) {
 
 Result<hl7_segment> hl7_parser::parse_segment(
     std::string_view segment_data, const hl7_encoding_characters& encoding) {
-    auto result = hl7_segment::parse(segment_data, encoding);
+    return parse_segment(segment_data, encoding, hl7_parse_limits{});
+}
+
+Result<hl7_segment> hl7_parser::parse_segment(
+    std::string_view segment_data, const hl7_encoding_characters& encoding,
+    const hl7_parse_limits& limits) {
+    auto result = hl7_segment::parse(segment_data, encoding, limits);
     if (result) {
         return std::move(*result);
     }
@@ -360,30 +454,70 @@ Result<hl7_segment> hl7_parser::parse_segment(
 }
 
 std::vector<std::string_view> hl7_parser::split_segments(std::string_view data) {
+    auto res = split_segments(data, hl7_parse_limits{});
+    if (res.is_ok()) {
+        return std::move(res.value());
+    }
+    return {};
+}
+
+Result<std::vector<std::string_view>> hl7_parser::split_segments(
+    std::string_view data, const hl7_parse_limits& limits) {
+    if (data.size() > limits.max_message_size) {
+        return to_error_info(hl7_error::message_too_large);
+    }
+
     std::vector<std::string_view> segments;
 
     size_t start = 0;
-    size_t pos = 0;
+    size_t line_terminators = 0;
+    const size_t len = data.length();
 
-    while (pos <= data.length()) {
-        if (pos == data.length() || data[pos] == HL7_SEGMENT_TERMINATOR ||
-            data[pos] == HL7_LINE_FEED) {
-            if (pos > start) {
-                std::string_view seg = data.substr(start, pos - start);
+    for (size_t pos = 0; pos <= len; ++pos) {
+        const bool is_end = (pos == len);
+        const bool is_cr = (!is_end && data[pos] == HL7_SEGMENT_TERMINATOR);
+        const bool is_lf =
+            (!is_end && limits.allow_lf_terminator && data[pos] == HL7_LINE_FEED);
 
-                // Trim trailing CR/LF
-                while (!seg.empty() &&
-                       (seg.back() == '\r' || seg.back() == '\n')) {
-                    seg = seg.substr(0, seg.length() - 1);
-                }
-
-                if (!seg.empty()) {
-                    segments.push_back(seg);
-                }
+        if (!is_end && !is_cr && !is_lf) {
+            if (pos - start >= limits.max_segment_length) {
+                return to_error_info(hl7_error::segment_too_long);
             }
-            start = pos + 1;
+            continue;
         }
-        ++pos;
+
+        if (!is_end) {
+            ++line_terminators;
+            if (line_terminators > limits.max_segments) {
+                return to_error_info(hl7_error::message_too_large);
+            }
+        }
+
+        if (pos > start) {
+            std::string_view seg = data.substr(start, pos - start);
+            if (seg.length() > limits.max_segment_length) {
+                return to_error_info(hl7_error::segment_too_long);
+            }
+
+            // Trim trailing CR/LF
+            while (!seg.empty() &&
+                   (seg.back() == '\r' || seg.back() == '\n')) {
+                seg = seg.substr(0, seg.length() - 1);
+            }
+
+            if (!seg.empty()) {
+                if (segments.size() >= limits.max_segments) {
+                    return to_error_info(hl7_error::message_too_large);
+                }
+                segments.push_back(seg);
+            }
+        }
+
+        if (is_cr && pos + 1 < len && limits.allow_lf_terminator &&
+            data[pos + 1] == HL7_LINE_FEED) {
+            ++pos;
+        }
+        start = pos + 1;
     }
 
     return segments;
@@ -402,8 +536,67 @@ public:
     std::optional<hl7_message_header> header_;
     std::vector<hl7_segment> segments_;
     size_t segment_index_ = 0;
+    size_t total_bytes_ = 0;
+    size_t line_terminators_ = 0;
+    bool prev_was_cr_ = false;
+    bool stopped_ = false;
 
     explicit impl(const parser_options& options) : options_(options) {}
+
+    VoidResult process_segment(std::string_view segment_data,
+                               bool& stop_requested) {
+        // Trim trailing CR/LF
+        while (!segment_data.empty() &&
+               (segment_data.back() == '\r' || segment_data.back() == '\n')) {
+            segment_data.remove_suffix(1);
+        }
+
+        if (segment_data.empty()) {
+            return kcenon::common::ok();
+        }
+
+        if (segment_data.length() > options_.max_segment_length) {
+            return to_error_info(hl7_error::segment_too_long);
+        }
+
+        if (segments_.size() >= options_.max_segments) {
+            return to_error_info(hl7_error::message_too_large);
+        }
+
+        if (!encoding_) {
+            auto enc_result = hl7_parser::extract_encoding(segment_data);
+            if (!enc_result.is_ok()) {
+                return enc_result.error();
+            }
+            encoding_ = enc_result.value();
+
+            auto header_result = extract_header_bounded(
+                segment_data, options_.max_segment_length);
+            if (header_result.is_ok()) {
+                header_ = header_result.value();
+            }
+        }
+
+        auto seg_result = hl7_segment::parse(
+            segment_data, *encoding_, options_.to_limits());
+        if (!seg_result) {
+            if (is_limit_error(seg_result.error()) || !options_.lenient_mode) {
+                return to_error_info(seg_result.error());
+            }
+            return kcenon::common::ok();
+        }
+
+        if (callback_) {
+            if (!callback_(*seg_result, segment_index_)) {
+                stop_requested = true;
+                return kcenon::common::ok();
+            }
+        }
+
+        segments_.push_back(std::move(*seg_result));
+        ++segment_index_;
+        return kcenon::common::ok();
+    }
 };
 
 // =============================================================================
@@ -416,65 +609,89 @@ hl7_streaming_parser::hl7_streaming_parser(const parser_options& options)
 hl7_streaming_parser::~hl7_streaming_parser() = default;
 
 VoidResult hl7_streaming_parser::feed(std::string_view data) {
-    pimpl_->buffer_.append(data);
+    if (pimpl_->stopped_ || data.empty()) {
+        return kcenon::common::ok();
+    }
 
-    // Process complete segments
-    while (true) {
-        size_t seg_end = pimpl_->buffer_.find(HL7_SEGMENT_TERMINATOR);
-        if (seg_end == std::string::npos) {
-            // Also check for LF
-            seg_end = pimpl_->buffer_.find(HL7_LINE_FEED);
-            if (seg_end == std::string::npos) {
-                break;
+    if (data.size() > pimpl_->options_.max_message_size ||
+        pimpl_->total_bytes_ >
+            pimpl_->options_.max_message_size - data.size()) {
+        pimpl_->buffer_.clear();
+        return to_error_info(hl7_error::message_too_large);
+    }
+    pimpl_->total_bytes_ += data.size();
+
+    if (pimpl_->options_.allow_lf_terminator && pimpl_->prev_was_cr_) {
+        pimpl_->prev_was_cr_ = false;
+        if (data.front() == HL7_LINE_FEED) {
+            data.remove_prefix(1);
+            if (data.empty()) {
+                return kcenon::common::ok();
             }
         }
+    }
 
-        std::string_view segment_data(pimpl_->buffer_.data(), seg_end);
-
-        // Trim trailing whitespace
-        while (!segment_data.empty() &&
-               (segment_data.back() == '\r' || segment_data.back() == '\n')) {
-            segment_data = segment_data.substr(0, segment_data.length() - 1);
+    size_t offset = 0;
+    bool stop_requested = false;
+    while (offset < data.size()) {
+        const size_t term = find_segment_terminator(
+            data.substr(offset), pimpl_->options_.allow_lf_terminator);
+        if (term == std::string_view::npos) {
+            const std::string_view tail = data.substr(offset);
+            if (tail.size() > pimpl_->options_.max_segment_length ||
+                pimpl_->buffer_.size() >
+                    pimpl_->options_.max_segment_length - tail.size()) {
+                pimpl_->buffer_.clear();
+                return to_error_info(hl7_error::segment_too_long);
+            }
+            pimpl_->buffer_.append(tail);
+            break;
         }
 
-        if (!segment_data.empty()) {
-            // First segment should be MSH
-            if (!pimpl_->encoding_) {
-                auto enc_result = hl7_parser::extract_encoding(segment_data);
-                if (!enc_result.is_ok()) {
-                    return enc_result.error();
-                }
-                pimpl_->encoding_ = enc_result.value();
+        if (term > pimpl_->options_.max_segment_length ||
+            pimpl_->buffer_.size() >
+                pimpl_->options_.max_segment_length - term) {
+            pimpl_->buffer_.clear();
+            return to_error_info(hl7_error::segment_too_long);
+        }
 
-                auto header_result = hl7_parser::extract_header(segment_data);
-                if (header_result.is_ok()) {
-                    pimpl_->header_ = header_result.value();
-                }
-            }
+        ++pimpl_->line_terminators_;
+        if (pimpl_->line_terminators_ > pimpl_->options_.max_segments) {
+            pimpl_->buffer_.clear();
+            return to_error_info(hl7_error::message_too_large);
+        }
 
-            // Parse segment
-            auto seg_result =
-                hl7_segment::parse(segment_data, *pimpl_->encoding_);
-            if (!seg_result) {
-                if (!pimpl_->options_.lenient_mode) {
-                    return to_error_info(seg_result.error());
+        std::string_view segment_view;
+        if (!pimpl_->buffer_.empty()) {
+            pimpl_->buffer_.append(data.substr(offset, term));
+            segment_view = pimpl_->buffer_;
+        } else {
+            segment_view = data.substr(offset, term);
+        }
+
+        auto seg_res = pimpl_->process_segment(segment_view, stop_requested);
+        pimpl_->buffer_.clear();
+        if (!seg_res.is_ok()) {
+            return seg_res;
+        }
+
+        if (stop_requested) {
+            pimpl_->stopped_ = true;
+            break;
+        }
+
+        const char term_char = data[offset + term];
+        offset += term + 1;
+        if (term_char == HL7_SEGMENT_TERMINATOR &&
+            pimpl_->options_.allow_lf_terminator) {
+            if (offset < data.size()) {
+                if (data[offset] == HL7_LINE_FEED) {
+                    ++offset;
                 }
             } else {
-                // Invoke callback
-                if (pimpl_->callback_) {
-                    if (!pimpl_->callback_(*seg_result, pimpl_->segment_index_)) {
-                        // Callback requested stop
-                        pimpl_->buffer_.erase(0, seg_end + 1);
-                        break;
-                    }
-                }
-
-                pimpl_->segments_.push_back(std::move(*seg_result));
-                ++pimpl_->segment_index_;
+                pimpl_->prev_was_cr_ = true;
             }
         }
-
-        pimpl_->buffer_.erase(0, seg_end + 1);
     }
 
     return kcenon::common::ok();
@@ -485,8 +702,12 @@ void hl7_streaming_parser::set_segment_callback(segment_callback callback) {
 }
 
 Result<std::optional<hl7_message>> hl7_streaming_parser::finish() {
-    // Process any remaining data
-    if (!pimpl_->buffer_.empty()) {
+    if (!pimpl_->stopped_ && !pimpl_->buffer_.empty()) {
+        if (pimpl_->buffer_.size() > pimpl_->options_.max_segment_length) {
+            pimpl_->buffer_.clear();
+            return to_error_info(hl7_error::segment_too_long);
+        }
+
         // Final segment without terminator
         std::string_view segment_data = pimpl_->buffer_;
 
@@ -494,24 +715,62 @@ Result<std::optional<hl7_message>> hl7_streaming_parser::finish() {
         while (!segment_data.empty() &&
                (segment_data.back() == '\r' || segment_data.back() == '\n' ||
                 segment_data.back() == ' ')) {
-            segment_data = segment_data.substr(0, segment_data.length() - 1);
+            segment_data.remove_suffix(1);
         }
 
-        if (!segment_data.empty() && pimpl_->encoding_) {
-            auto seg_result =
-                hl7_segment::parse(segment_data, *pimpl_->encoding_);
-            if (seg_result) {
-                if (pimpl_->callback_) {
-                    pimpl_->callback_(*seg_result, pimpl_->segment_index_);
+        if (!segment_data.empty()) {
+            if (!pimpl_->encoding_) {
+                auto enc_result = hl7_parser::extract_encoding(segment_data);
+                if (enc_result.is_ok()) {
+                    pimpl_->encoding_ = enc_result.value();
+                    auto header_result = extract_header_bounded(
+                        segment_data, pimpl_->options_.max_segment_length);
+                    if (header_result.is_ok()) {
+                        pimpl_->header_ = header_result.value();
+                    }
+                } else if (!pimpl_->options_.lenient_mode) {
+                    pimpl_->buffer_.clear();
+                    return enc_result.error();
                 }
-                pimpl_->segments_.push_back(std::move(*seg_result));
+            }
+
+            if (pimpl_->encoding_) {
+                if (pimpl_->segments_.size() >= pimpl_->options_.max_segments) {
+                    pimpl_->buffer_.clear();
+                    return to_error_info(hl7_error::message_too_large);
+                }
+
+                auto seg_result = hl7_segment::parse(
+                    segment_data, *pimpl_->encoding_,
+                    pimpl_->options_.to_limits());
+                if (!seg_result) {
+                    if (is_limit_error(seg_result.error()) ||
+                        !pimpl_->options_.lenient_mode) {
+                        pimpl_->buffer_.clear();
+                        return to_error_info(seg_result.error());
+                    }
+                } else {
+                    bool allow_push = true;
+                    if (pimpl_->callback_) {
+                        allow_push =
+                            pimpl_->callback_(*seg_result, pimpl_->segment_index_);
+                    }
+                    if (allow_push) {
+                        pimpl_->segments_.push_back(std::move(*seg_result));
+                    }
+                }
             }
         }
-
-        pimpl_->buffer_.clear();
     }
 
+    pimpl_->buffer_.clear();
+    pimpl_->total_bytes_ = 0;
+    pimpl_->line_terminators_ = 0;
+    pimpl_->prev_was_cr_ = false;
+    pimpl_->stopped_ = false;
+
     if (pimpl_->segments_.empty()) {
+        pimpl_->segment_index_ = 0;
         return Result<std::optional<hl7_message>>::ok(std::nullopt);
     }
 
@@ -535,6 +794,10 @@ void hl7_streaming_parser::reset() {
     pimpl_->header_.reset();
     pimpl_->segments_.clear();
     pimpl_->segment_index_ = 0;
+    pimpl_->total_bytes_ = 0;
+    pimpl_->line_terminators_ = 0;
+    pimpl_->prev_was_cr_ = false;
+    pimpl_->stopped_ = false;
 }
 
 std::optional<hl7_encoding_characters> hl7_streaming_parser::encoding() const {

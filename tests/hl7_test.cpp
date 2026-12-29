@@ -23,8 +23,16 @@
 #include "test_helpers.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <string>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#elif defined(__linux__)
+#include <fstream>
+#include <unistd.h>
+#endif
 
 namespace pacs::bridge::hl7 {
 namespace {
@@ -1205,6 +1213,396 @@ TEST(HL7ParserRegressionTest, ExtractHeaderAndMoveParsing) {
     ASSERT_TRUE(seg_res.is_ok());
     EXPECT_EQ(seg_res.value().segment_id(), "OBX");
     EXPECT_EQ(seg_res.value().field_value(5), "175");
+}
+
+// =============================================================================
+// DoS Limit Regression Tests (Issue #430)
+// =============================================================================
+
+size_t get_process_rss_bytes() {
+#if defined(__APPLE__)
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&info),
+                  &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    return info.resident_size;
+#elif defined(__linux__)
+    std::ifstream statm("/proc/self/statm");
+    if (!statm.is_open()) {
+        return 0;
+    }
+    size_t total_pages = 0;
+    size_t resident_pages = 0;
+    statm >> total_pages >> resident_pages;
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        return 0;
+    }
+    return resident_pages * static_cast<size_t>(page_size);
+#else
+    return 0;
+#endif
+}
+
+std::string make_msh_prefix() {
+    return "MSH|^~\\&|HIS|HOSPITAL|PACS|RAD|20260101120000||ADT^A01|MSG001|P|2.4\r";
+}
+
+class HL7ParserDoSLimitsTest : public pacs_bridge_test {};
+
+TEST_F(HL7ParserDoSLimitsTest, RejectsTenMegabyteSeparatorBombsWithBoundedMemory) {
+    hl7_parser parser;
+    constexpr size_t kTargetSize = 9 * 1024 * 1024;  // < 10 MiB total message limit
+    const std::string msh = make_msh_prefix();
+    constexpr size_t kMaxRssDelta = 16ULL * 1024ULL * 1024ULL;
+    constexpr auto kMaxElapsed = std::chrono::milliseconds{500};
+
+    // 1. Single-segment separator bombs for '|', '^', '~', '&'
+    for (char sep : {'|', '^', '~', '&'}) {
+        std::string payload = msh + "PID|";
+        payload.append(kTargetSize, sep);
+        payload.push_back('\r');
+
+        const size_t rss_before = get_process_rss_bytes();
+        const auto t0 = std::chrono::steady_clock::now();
+        auto res = parser.parse(payload);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0);
+        const size_t rss_after = get_process_rss_bytes();
+
+        ASSERT_TRUE(res.is_err()) << "Expected rejection for 9MB '" << sep << "' bomb";
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::segment_too_long));
+        EXPECT_LT(elapsed.count(), kMaxElapsed.count());
+        if (rss_before > 0 && rss_after > 0) {
+            EXPECT_LE(rss_after, rss_before + kMaxRssDelta);
+        }
+    }
+
+    // 2. Bare '\r' and '\n' separator bombs (~10 MB)
+    for (char term : {'\r', '\n'}) {
+        std::string bare_bomb = msh;
+        bare_bomb.append(kTargetSize, term);
+
+        const size_t rss_before = get_process_rss_bytes();
+        const auto t0 = std::chrono::steady_clock::now();
+        auto res = parser.parse(bare_bomb);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0);
+        const size_t rss_after = get_process_rss_bytes();
+
+        ASSERT_TRUE(res.is_err()) << "Expected rejection for bare '" << int(term) << "' bomb";
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::message_too_large));
+        EXPECT_LT(elapsed.count(), kMaxElapsed.count());
+        if (rss_before > 0 && rss_after > 0) {
+            EXPECT_LE(rss_after, rss_before + kMaxRssDelta);
+        }
+
+        // Populated segments exceeding max_segments (~100k segments)
+        std::string multi_seg_bomb = msh;
+        multi_seg_bomb.reserve(kTargetSize);
+        std::string unit = std::string("OBX|1") + term;
+        while (multi_seg_bomb.size() + unit.size() <= kTargetSize) {
+            multi_seg_bomb += unit;
+        }
+
+        const size_t rss_before_multi = get_process_rss_bytes();
+        const auto t0_multi = std::chrono::steady_clock::now();
+        auto res_multi = parser.parse(multi_seg_bomb);
+        const auto elapsed_multi =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0_multi);
+        const size_t rss_after_multi = get_process_rss_bytes();
+
+        ASSERT_TRUE(res_multi.is_err());
+        EXPECT_EQ(res_multi.error().code, to_error_code(hl7_error::message_too_large));
+        EXPECT_LT(elapsed_multi.count(), kMaxElapsed.count());
+        if (rss_before_multi > 0 && rss_after_multi > 0) {
+            EXPECT_LE(rss_after_multi, rss_before_multi + kMaxRssDelta);
+        }
+    }
+
+    // 3. Trailing space flood must not bypass segment length guard during stripping
+    {
+        std::string space_bomb = msh;
+        space_bomb.append(200000, ' ');
+        auto res = parser.parse(space_bomb);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::segment_too_long));
+    }
+}
+
+TEST_F(HL7ParserDoSLimitsTest, EnforcesAllStructuralCountLimitsWithinSegment) {
+    hl7_parser parser;
+    const std::string msh = make_msh_prefix();
+
+    // Fields per segment: 512 total (MSH has MSH-1..MSH-512, PID has 512 fields after "PID|")
+    {
+        std::string ok_pid = msh + "PID" + std::string(HL7_MAX_FIELDS_PER_SEGMENT, '|') + "\r";
+        EXPECT_TRUE(parser.parse(ok_pid).is_ok());
+
+        std::string bad_pid = msh + "PID" + std::string(HL7_MAX_FIELDS_PER_SEGMENT + 1, '|') + "\r";
+        auto res = parser.parse(bad_pid);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::validation_failed));
+    }
+
+    // Repetitions per field: 256 passes, 257 fails
+    {
+        std::string ok_rep = msh + "PID|1||" + std::string(HL7_MAX_REPETITIONS_PER_FIELD - 1, '~') + "\r";
+        EXPECT_TRUE(parser.parse(ok_rep).is_ok());
+
+        std::string bad_rep = msh + "PID|1||" + std::string(HL7_MAX_REPETITIONS_PER_FIELD, '~') + "\r";
+        auto res = parser.parse(bad_rep);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::validation_failed));
+    }
+
+    // Components per field repetition: 256 passes, 257 fails
+    {
+        std::string ok_comp = msh + "PID|1||" + std::string(HL7_MAX_COMPONENTS_PER_FIELD - 1, '^') + "\r";
+        EXPECT_TRUE(parser.parse(ok_comp).is_ok());
+
+        std::string bad_comp = msh + "PID|1||" + std::string(HL7_MAX_COMPONENTS_PER_FIELD, '^') + "\r";
+        auto res = parser.parse(bad_comp);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::validation_failed));
+    }
+
+    // Subcomponents per component: 64 passes, 65 fails
+    {
+        std::string ok_sub = msh + "PID|1||" + std::string(HL7_MAX_SUBCOMPONENTS_PER_COMPONENT - 1, '&') + "\r";
+        EXPECT_TRUE(parser.parse(ok_sub).is_ok());
+
+        std::string bad_sub = msh + "PID|1||" + std::string(HL7_MAX_SUBCOMPONENTS_PER_COMPONENT, '&') + "\r";
+        auto res = parser.parse(bad_sub);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::validation_failed));
+    }
+
+    // Segments per message: custom low limit test and default 10000 boundary
+    {
+        parser_options custom_opts;
+        custom_opts.max_segments = 5;
+        hl7_parser small_parser(custom_opts);
+
+        std::string five_segs = msh;
+        for (int i = 0; i < 4; ++i) {
+            five_segs += "OBX|1|TX|ID||OK\r";
+        }
+        EXPECT_TRUE(small_parser.parse(five_segs).is_ok());
+
+        std::string six_segs = five_segs + "OBX|2|TX|ID||EXTRA\r";
+        auto res = small_parser.parse(six_segs);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::message_too_large));
+    }
+}
+
+TEST_F(HL7ParserDoSLimitsTest, RejectsSingleSegmentExceeding64KiB) {
+    hl7_parser parser;
+    const std::string msh = make_msh_prefix();
+    const std::string seg_prefix = "OBX|1|ED|DOC||";
+    const size_t value_len = HL7_MAX_SEGMENT_LENGTH + 1 - seg_prefix.size();
+    const std::string long_obx = seg_prefix + std::string(value_len, 'A');
+    const std::string full_msg = msh + long_obx + "\r";
+
+    auto parser_res = parser.parse(full_msg);
+    ASSERT_TRUE(parser_res.is_err());
+    EXPECT_EQ(parser_res.error().code, to_error_code(hl7_error::segment_too_long));
+
+    auto msg_res = hl7_message::parse(full_msg);
+    ASSERT_FALSE(msg_res.has_value());
+    EXPECT_EQ(msg_res.error(), hl7_error::segment_too_long);
+
+    auto seg_res = hl7_segment::parse(long_obx, hl7_encoding_characters{});
+    ASSERT_FALSE(seg_res.has_value());
+    EXPECT_EQ(seg_res.error(), hl7_error::segment_too_long);
+
+    auto static_seg_res = hl7_parser::parse_segment(long_obx, hl7_encoding_characters{});
+    ASSERT_TRUE(static_seg_res.is_err());
+    EXPECT_EQ(static_seg_res.error().code, to_error_code(hl7_error::segment_too_long));
+
+    auto split_res = hl7_parser::split_segments(full_msg, hl7_parse_limits{});
+    ASSERT_TRUE(split_res.is_err());
+    EXPECT_EQ(split_res.error().code, to_error_code(hl7_error::segment_too_long));
+
+    // MSH > 64 KiB rejected by extract_header
+    std::string oversized_msh = "MSH|^~\\&|HIS|HOSP|PACS|RAD|20260101||ADT^A01|1|P|2.4|" +
+                                std::string(HL7_MAX_SEGMENT_LENGTH, 'X') + "\r";
+    auto hdr_res = hl7_parser::extract_header(oversized_msh);
+    ASSERT_TRUE(hdr_res.is_err());
+    EXPECT_EQ(hdr_res.error().code, to_error_code(hl7_error::segment_too_long));
+}
+
+TEST_F(HL7ParserDoSLimitsTest, AcceptsLargeValidObxBase64Payload) {
+    const std::string msh = make_msh_prefix();
+
+    // Base64 payload fitting within default 64 KiB segment limit
+    const std::string b64_60k(60 * 1024, 'Q');
+    const std::string valid_msg = msh + "OBX|1|ED|PDF||^Application^PDF^Base64^" + b64_60k + "||||||F\r";
+
+    hl7_parser default_parser;
+    auto parsed = default_parser.parse(valid_msg);
+    ASSERT_TRUE(parsed.is_ok());
+    EXPECT_EQ(parsed.value().segment("OBX")->field(5).component(5).value(), b64_60k);
+
+    auto direct_parsed = hl7_message::parse(valid_msg);
+    ASSERT_TRUE(direct_parsed.has_value());
+
+    // 128 KiB OBX base64 payload: rejected by default, accepted with opt-in option
+    const std::string b64_128k(128 * 1024, 'Q');
+    const std::string large_msg = msh + "OBX|1|ED|PDF||^Application^PDF^Base64^" + b64_128k + "||||||F\r";
+
+    auto default_rejected = default_parser.parse(large_msg);
+    ASSERT_TRUE(default_rejected.is_err());
+    EXPECT_EQ(default_rejected.error().code, to_error_code(hl7_error::segment_too_long));
+
+    parser_options large_opts;
+    large_opts.max_segment_length = 256 * 1024;
+    hl7_parser opt_in_parser(large_opts);
+    auto opt_in_parsed = opt_in_parser.parse(large_msg);
+    ASSERT_TRUE(opt_in_parsed.is_ok());
+    EXPECT_EQ(opt_in_parsed.value().segment("OBX")->field(5).component(5).value(), b64_128k);
+}
+
+TEST_F(HL7ParserDoSLimitsTest, DirectLowLevelParseApisEnforceLimits) {
+    const std::string msh = make_msh_prefix();
+
+    // hl7_message::parse direct call (protects outbound_router and direct callers)
+    for (char sep : {'|', '^', '~', '&'}) {
+        std::string seg_bomb = msh + "OBX|" + std::string(600, sep) + "\r";
+        auto res = hl7_message::parse(seg_bomb);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), hl7_error::validation_failed);
+    }
+
+    // Bounded component and field overloads
+    hl7_encoding_characters enc;
+    hl7_parse_limits limits;
+    limits.max_subcomponents_per_component = 8;
+    limits.max_components_per_field = 8;
+    limits.max_repetitions_per_field = 4;
+
+    auto comp_res = hl7_component::parse("a&b&c&d&e&f&g&h&i", enc, limits);
+    ASSERT_FALSE(comp_res.has_value());
+    EXPECT_EQ(comp_res.error(), hl7_error::validation_failed);
+
+    auto field_comp_res = hl7_field::parse("1^2^3^4^5^6^7^8^9", enc, limits);
+    ASSERT_FALSE(field_comp_res.has_value());
+    EXPECT_EQ(field_comp_res.error(), hl7_error::validation_failed);
+
+    auto field_rep_res = hl7_field::parse("1~2~3~4~5", enc, limits);
+    ASSERT_FALSE(field_rep_res.has_value());
+    EXPECT_EQ(field_rep_res.error(), hl7_error::validation_failed);
+}
+
+TEST_F(HL7ParserDoSLimitsTest, StreamingParserRejectsFloodsAndRespectsLimits) {
+    const std::string msh = make_msh_prefix();
+
+    // 1. Unterminated > 64 KiB segment flood in single chunk
+    {
+        hl7_streaming_parser sp;
+        ASSERT_TRUE(sp.feed(msh).is_ok());
+
+        std::string chunk(HL7_MAX_SEGMENT_LENGTH + 100, 'A');
+        auto res = sp.feed(chunk);
+        ASSERT_TRUE(res.is_err());
+        EXPECT_EQ(res.error().code, to_error_code(hl7_error::segment_too_long));
+    }
+
+    // 2. Unterminated > 64 KiB segment flood in small 1 KiB chunks
+    {
+        hl7_streaming_parser sp;
+        ASSERT_TRUE(sp.feed(msh).is_ok());
+
+        const std::string kChunk(1024, 'B');
+        bool got_segment_too_long = false;
+        const size_t rss_before = get_process_rss_bytes();
+        for (int i = 0; i < 128; ++i) {
+            auto res = sp.feed(kChunk);
+            if (res.is_err()) {
+                EXPECT_EQ(res.error().code, to_error_code(hl7_error::segment_too_long));
+                got_segment_too_long = true;
+                break;
+            }
+        }
+        const size_t rss_after = get_process_rss_bytes();
+        EXPECT_TRUE(got_segment_too_long);
+        if (rss_before > 0 && rss_after > 0) {
+            EXPECT_LE(rss_after, rss_before + 16ULL * 1024ULL * 1024ULL);
+        }
+    }
+
+    // 3. Segment count flood even when lenient_mode is enabled
+    {
+        parser_options opts;
+        opts.lenient_mode = true;
+        opts.max_segments = 10;
+        hl7_streaming_parser sp(opts);
+        ASSERT_TRUE(sp.feed(msh).is_ok());
+
+        bool got_too_large = false;
+        for (int i = 0; i < 20; ++i) {
+            auto res = sp.feed("OBX|1|TX|ID||OK\r");
+            if (res.is_err()) {
+                EXPECT_EQ(res.error().code, to_error_code(hl7_error::message_too_large));
+                got_too_large = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(got_too_large);
+    }
+
+    // 4. Total message size flood across chunks
+    {
+        parser_options opts;
+        opts.max_message_size = 2048;
+        hl7_streaming_parser sp(opts);
+        ASSERT_TRUE(sp.feed(msh).is_ok());
+
+        const std::string seg = "OBX|1|TX|ID||" + std::string(400, 'X') + "\r";
+        bool got_too_large = false;
+        for (int i = 0; i < 10; ++i) {
+            auto res = sp.feed(seg);
+            if (res.is_err()) {
+                EXPECT_EQ(res.error().code, to_error_code(hl7_error::message_too_large));
+                got_too_large = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(got_too_large);
+    }
+
+    // 5. finish() enforces field count limits on unterminated trailing segment
+    {
+        parser_options opts;
+        opts.lenient_mode = true;
+        opts.max_fields_per_segment = 16;
+        hl7_streaming_parser sp(opts);
+        ASSERT_TRUE(sp.feed(msh).is_ok());
+        ASSERT_TRUE(sp.feed("PID" + std::string(32, '|')).is_ok());
+
+        auto fin_res = sp.finish();
+        ASSERT_TRUE(fin_res.is_err());
+        EXPECT_EQ(fin_res.error().code, to_error_code(hl7_error::validation_failed));
+    }
+
+    // 6. Split CRLF across chunk boundary counts as one segment boundary
+    {
+        parser_options opts;
+        opts.max_segments = 2;
+        hl7_streaming_parser sp(opts);
+        std::string msh_cr = msh;  // ends with '\r'
+        ASSERT_TRUE(sp.feed(msh_cr).is_ok());
+        ASSERT_TRUE(sp.feed("\nPID|1||12345\r").is_ok());
+        auto fin_res = sp.finish();
+        ASSERT_TRUE(fin_res.is_ok());
+        ASSERT_TRUE(fin_res.value().has_value());
+        EXPECT_EQ(fin_res.value()->segment_count(), 2u);
+    }
 }
 
 }  // namespace

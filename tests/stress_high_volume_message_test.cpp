@@ -214,7 +214,10 @@ TEST_F(StressHighVolumeTest, ParseMessageWith10KBField) {
 
 TEST_F(StressHighVolumeTest, ParseMessageWith100KBField) {
     std::string msg = create_message_large_fields(100 * 1024);
-    auto parsed = parser_->parse(msg);
+    parser_options opts;
+    opts.max_segment_length = 256 * 1024;
+    hl7_parser large_parser(opts);
+    auto parsed = large_parser.parse(msg);
     ASSERT_TRUE(parsed.is_ok());
 }
 
@@ -223,8 +226,12 @@ TEST_F(StressHighVolumeTest, ParseMessageWith1MBTotal) {
     int segments_needed = 1024 * 1024 / 100;  // ~10KB per segment
     std::string large_msg = create_large_message(segments_needed);
 
+    parser_options opts;
+    opts.max_segments = 20000;
+    hl7_parser large_parser(opts);
+
     auto start = high_resolution_clock::now();
-    auto msg = parser_->parse(large_msg);
+    auto msg = large_parser.parse(large_msg);
     auto end = high_resolution_clock::now();
 
     ASSERT_TRUE(msg.is_ok());

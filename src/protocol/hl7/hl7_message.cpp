@@ -87,6 +87,17 @@ std::string hl7_component::serialize(
 
 hl7_component hl7_component::parse(std::string_view data,
                                     const hl7_encoding_characters& encoding) {
+    auto res = parse(data, encoding, hl7_parse_limits{});
+    return res ? std::move(*res) : hl7_component{};
+}
+
+std::expected<hl7_component, hl7_error> hl7_component::parse(
+    std::string_view data, const hl7_encoding_characters& encoding,
+    const hl7_parse_limits& limits) {
+    if (data.size() > limits.max_segment_length) {
+        return std::unexpected(hl7_error::segment_too_long);
+    }
+
     hl7_component comp;
 
     if (data.empty()) {
@@ -94,16 +105,20 @@ hl7_component hl7_component::parse(std::string_view data,
     }
 
     size_t start = 0;
-    size_t pos = 0;
-
-    while (pos <= data.length()) {
-        if (pos == data.length() ||
-            data[pos] == encoding.subcomponent_separator) {
-            comp.subcomponents_.emplace_back(
-                std::string(data.substr(start, pos - start)));
-            start = pos + 1;
+    while (true) {
+        if (comp.subcomponents_.size() >= limits.max_subcomponents_per_component) {
+            return std::unexpected(hl7_error::validation_failed);
         }
-        ++pos;
+
+        const size_t sep = data.find(encoding.subcomponent_separator, start);
+        if (sep == std::string_view::npos) {
+            comp.subcomponents_.emplace_back(std::string(data.substr(start)));
+            break;
+        }
+
+        comp.subcomponents_.emplace_back(
+            std::string(data.substr(start, sep - start)));
+        start = sep + 1;
     }
 
     return comp;
@@ -245,41 +260,67 @@ std::string hl7_field::serialize(
 
 hl7_field hl7_field::parse(std::string_view data,
                             const hl7_encoding_characters& encoding) {
+    auto res = parse(data, encoding, hl7_parse_limits{});
+    return res ? std::move(*res) : hl7_field{};
+}
+
+std::expected<hl7_field, hl7_error> hl7_field::parse(
+    std::string_view data, const hl7_encoding_characters& encoding,
+    const hl7_parse_limits& limits) {
+    if (data.size() > limits.max_segment_length) {
+        return std::unexpected(hl7_error::segment_too_long);
+    }
+
     hl7_field field;
 
     if (data.empty()) {
         return field;
     }
 
-    // Split by repetition separator
     size_t rep_start = 0;
-    size_t pos = 0;
+    while (true) {
+        if (field.repetitions_.size() >= limits.max_repetitions_per_field) {
+            return std::unexpected(hl7_error::validation_failed);
+        }
 
-    while (pos <= data.length()) {
-        if (pos == data.length() || data[pos] == encoding.repetition_separator) {
-            std::string_view rep_data = data.substr(rep_start, pos - rep_start);
+        const size_t rep_sep = data.find(encoding.repetition_separator, rep_start);
+        const std::string_view rep_data =
+            (rep_sep == std::string_view::npos)
+                ? data.substr(rep_start)
+                : data.substr(rep_start, rep_sep - rep_start);
 
-            std::vector<hl7_component> components;
-
-            // Split by component separator
-            size_t comp_start = 0;
-            size_t comp_pos = 0;
-
-            while (comp_pos <= rep_data.length()) {
-                if (comp_pos == rep_data.length() ||
-                    rep_data[comp_pos] == encoding.component_separator) {
-                    components.push_back(hl7_component::parse(
-                        rep_data.substr(comp_start, comp_pos - comp_start),
-                        encoding));
-                    comp_start = comp_pos + 1;
-                }
-                ++comp_pos;
+        std::vector<hl7_component> components;
+        size_t comp_start = 0;
+        while (true) {
+            if (components.size() >= limits.max_components_per_field) {
+                return std::unexpected(hl7_error::validation_failed);
             }
 
-            field.repetitions_.push_back(std::move(components));
-            rep_start = pos + 1;
+            const size_t comp_sep =
+                rep_data.find(encoding.component_separator, comp_start);
+            const std::string_view comp_data =
+                (comp_sep == std::string_view::npos)
+                    ? rep_data.substr(comp_start)
+                    : rep_data.substr(comp_start, comp_sep - comp_start);
+
+            auto comp_res = hl7_component::parse(comp_data, encoding, limits);
+            if (!comp_res) {
+                return std::unexpected(comp_res.error());
+            }
+            components.push_back(std::move(*comp_res));
+
+            if (comp_sep == std::string_view::npos) {
+                break;
+            }
+            comp_start = comp_sep + 1;
         }
-        ++pos;
+
+        field.repetitions_.push_back(std::move(components));
+
+        if (rep_sep == std::string_view::npos) {
+            break;
+        }
+        rep_start = rep_sep + 1;
     }
 
     return field;
@@ -454,10 +495,53 @@ std::string hl7_segment::serialize(
     return result;
 }
 
+namespace {
+
+std::expected<void, hl7_error> append_segment_fields(
+    std::vector<hl7_field>& fields, std::string_view data,
+    const hl7_encoding_characters& encoding, const hl7_parse_limits& limits) {
+    size_t field_start = 0;
+    while (true) {
+        if (fields.size() >= limits.max_fields_per_segment) {
+            return std::unexpected(hl7_error::validation_failed);
+        }
+
+        const size_t sep = data.find(encoding.field_separator, field_start);
+        const std::string_view field_sv =
+            (sep == std::string_view::npos)
+                ? data.substr(field_start)
+                : data.substr(field_start, sep - field_start);
+
+        auto field_res = hl7_field::parse(field_sv, encoding, limits);
+        if (!field_res) {
+            return std::unexpected(field_res.error());
+        }
+        fields.push_back(std::move(*field_res));
+
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        field_start = sep + 1;
+    }
+    return {};
+}
+
+}  // namespace
+
 std::expected<hl7_segment, hl7_error> hl7_segment::parse(
     std::string_view data, const hl7_encoding_characters& encoding) {
+    return parse(data, encoding, hl7_parse_limits{});
+}
+
+std::expected<hl7_segment, hl7_error> hl7_segment::parse(
+    std::string_view data, const hl7_encoding_characters& encoding,
+    const hl7_parse_limits& limits) {
     if (data.empty()) {
         return std::unexpected(hl7_error::invalid_segment);
+    }
+
+    if (data.length() > limits.max_segment_length) {
+        return std::unexpected(hl7_error::segment_too_long);
     }
 
     // Extract segment ID (first 3 characters)
@@ -491,43 +575,29 @@ std::expected<hl7_segment, hl7_error> hl7_segment::parse(
             msh2_end = data.length();
         }
 
+        if (limits.max_fields_per_segment < 2) {
+            return std::unexpected(hl7_error::validation_failed);
+        }
+
         // Add placeholder fields for MSH-1 and MSH-2
         segment.fields_.emplace_back(std::string(1, encoding.field_separator));
         segment.fields_.emplace_back(std::string(data.substr(0, msh2_end)));
 
         // Parse remaining fields
         if (msh2_end < data.length()) {
-            data = data.substr(msh2_end + 1);
-
-            size_t field_start = 0;
-            size_t pos = 0;
-
-            while (pos <= data.length()) {
-                if (pos == data.length() ||
-                    data[pos] == encoding.field_separator) {
-                    segment.fields_.push_back(hl7_field::parse(
-                        data.substr(field_start, pos - field_start), encoding));
-                    field_start = pos + 1;
-                }
-                ++pos;
+            auto fields_res = append_segment_fields(
+                segment.fields_, data.substr(msh2_end + 1), encoding, limits);
+            if (!fields_res) {
+                return std::unexpected(fields_res.error());
             }
         }
     } else {
         // Regular segment
         if (data.length() > 3 && data[3] == encoding.field_separator) {
-            data = data.substr(4);  // Skip "XXX|"
-
-            size_t field_start = 0;
-            size_t pos = 0;
-
-            while (pos <= data.length()) {
-                if (pos == data.length() ||
-                    data[pos] == encoding.field_separator) {
-                    segment.fields_.push_back(hl7_field::parse(
-                        data.substr(field_start, pos - field_start), encoding));
-                    field_start = pos + 1;
-                }
-                ++pos;
+            auto fields_res = append_segment_fields(
+                segment.fields_, data.substr(4), encoding, limits);
+            if (!fields_res) {
+                return std::unexpected(fields_res.error());
             }
         }
     }
@@ -575,6 +645,19 @@ hl7_message& hl7_message::operator=(hl7_message&& other) noexcept = default;
 hl7_message::~hl7_message() = default;
 
 std::expected<hl7_message, hl7_error> hl7_message::parse(std::string_view data) {
+    return parse(data, hl7_parse_limits{});
+}
+
+std::expected<hl7_message, hl7_error> hl7_message::parse(
+    std::string_view data, const hl7_parse_limits& limits) {
+    if (data.empty()) {
+        return std::unexpected(hl7_error::empty_message);
+    }
+
+    if (data.length() > limits.max_message_size) {
+        return std::unexpected(hl7_error::message_too_large);
+    }
+
     hl7_encoding_characters encoding;
 
     // Extract encoding from MSH segment
@@ -586,54 +669,87 @@ std::expected<hl7_message, hl7_error> hl7_message::parse(std::string_view data) 
         return std::unexpected(hl7_error::missing_msh);
     }
 
-    encoding.field_separator = data[3];
     encoding = hl7_encoding_characters::from_msh2(data.substr(4, 4));
     encoding.field_separator = data[3];
 
-    return parse(data, encoding);
+    return parse(data, encoding, limits);
 }
 
 std::expected<hl7_message, hl7_error> hl7_message::parse(
     std::string_view data, const hl7_encoding_characters& encoding) {
+    return parse(data, encoding, hl7_parse_limits{});
+}
+
+std::expected<hl7_message, hl7_error> hl7_message::parse(
+    std::string_view data, const hl7_encoding_characters& encoding,
+    const hl7_parse_limits& limits) {
     if (data.empty()) {
         return std::unexpected(hl7_error::empty_message);
     }
 
-    if (data.length() > HL7_MAX_MESSAGE_SIZE) {
+    if (data.length() > limits.max_message_size) {
         return std::unexpected(hl7_error::message_too_large);
     }
 
     hl7_message msg;
     msg.pimpl_->encoding_ = encoding;
 
-    // Split into segments
+    // Split into segments while enforcing length and segment count caps
     size_t seg_start = 0;
-    size_t pos = 0;
+    size_t line_terminators = 0;
+    const size_t len = data.length();
 
-    while (pos <= data.length()) {
-        if (pos == data.length() || data[pos] == HL7_SEGMENT_TERMINATOR ||
-            data[pos] == HL7_LINE_FEED) {
-            if (pos > seg_start) {
-                std::string_view seg_data = data.substr(seg_start, pos - seg_start);
+    for (size_t pos = 0; pos <= len; ++pos) {
+        const bool is_end = (pos == len);
+        const bool is_cr = (!is_end && data[pos] == HL7_SEGMENT_TERMINATOR);
+        const bool is_lf =
+            (!is_end && limits.allow_lf_terminator && data[pos] == HL7_LINE_FEED);
 
-                // Trim trailing whitespace
-                while (!seg_data.empty() &&
-                       (seg_data.back() == '\r' || seg_data.back() == '\n' ||
-                        seg_data.back() == ' ')) {
-                    seg_data = seg_data.substr(0, seg_data.length() - 1);
-                }
-
-                if (!seg_data.empty()) {
-                    auto seg_result = hl7_segment::parse(seg_data, encoding);
-                    if (!seg_result) {
-                        return std::unexpected(seg_result.error());
-                    }
-                    msg.pimpl_->segments_.push_back(std::move(*seg_result));
-                }
+        if (!is_end && !is_cr && !is_lf) {
+            if (pos - seg_start >= limits.max_segment_length) {
+                return std::unexpected(hl7_error::segment_too_long);
             }
-            seg_start = pos + 1;
+            continue;
         }
-        ++pos;
+
+        if (!is_end) {
+            ++line_terminators;
+            if (line_terminators > limits.max_segments) {
+                return std::unexpected(hl7_error::message_too_large);
+            }
+        }
+
+        if (pos > seg_start) {
+            std::string_view seg_data = data.substr(seg_start, pos - seg_start);
+            if (seg_data.length() > limits.max_segment_length) {
+                return std::unexpected(hl7_error::segment_too_long);
+            }
+
+            // Trim trailing whitespace
+            while (!seg_data.empty() &&
+                   (seg_data.back() == '\r' || seg_data.back() == '\n' ||
+                    seg_data.back() == ' ')) {
+                seg_data = seg_data.substr(0, seg_data.length() - 1);
+            }
+
+            if (!seg_data.empty()) {
+                if (msg.pimpl_->segments_.size() >= limits.max_segments) {
+                    return std::unexpected(hl7_error::message_too_large);
+                }
+
+                auto seg_result = hl7_segment::parse(seg_data, encoding, limits);
+                if (!seg_result) {
+                    return std::unexpected(seg_result.error());
+                }
+                msg.pimpl_->segments_.push_back(std::move(*seg_result));
+            }
+        }
+
+        if (is_cr && pos + 1 < len && limits.allow_lf_terminator &&
+            data[pos + 1] == HL7_LINE_FEED) {
+            ++pos;
+        }
+        seg_start = pos + 1;
     }
 
     // Validate MSH is present
