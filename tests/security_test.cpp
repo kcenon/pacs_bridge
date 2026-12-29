@@ -172,6 +172,94 @@ bool test_input_validator_sanitization() {
     return true;
 }
 
+bool test_input_validator_lf_segment_limit() {
+    validation_config config;
+    config.max_segment_count = 50;
+    config.detect_command_injection = false;
+    config.detect_sql_injection = false;
+    input_validator validator(config);
+
+    // 50 segments with CRLF should pass
+    std::string ok_crlf =
+        "MSH|^~\\&|SENDER|FAC|RECV|FAC|20240101||ADT^A01|1|P|2.4\r\n";
+    for (int i = 1; i < 50; ++i) {
+        ok_crlf += "OBX|" + std::to_string(i) + "|TX|NOTE||OK\r\n";
+    }
+    auto ok_res = validator.validate(ok_crlf);
+    TEST_ASSERT(ok_res.valid, "50 CRLF segments should pass max_segment_count=50");
+
+    // 51 LF-delimited segments should fail
+    std::string lf_bomb =
+        "MSH|^~\\&|SENDER|FAC|RECV|FAC|20240101||ADT^A01|1|P|2.4\n";
+    for (int i = 1; i <= 50; ++i) {
+        lf_bomb += "OBX|" + std::to_string(i) + "|TX|NOTE||OK\n";
+    }
+    auto lf_res = validator.validate(lf_bomb);
+    TEST_ASSERT(!lf_res.valid, "51 LF segments should fail max_segment_count=50");
+    TEST_ASSERT(lf_res.error == validation_error::invalid_hl7_structure,
+                "Error should be invalid_hl7_structure for LF flood");
+
+    // Bare LF flood with default validator
+    input_validator default_validator;
+    std::string bare_lf_bomb =
+        "MSH|^~\\&|SENDER|FAC|RECV|FAC|20240101||ADT^A01|1|P|2.4\n";
+    bare_lf_bomb.append(15000, '\n');
+    auto bare_res = default_validator.validate_structure(bare_lf_bomb);
+    TEST_ASSERT(!bare_res.valid, "Bare LF flood exceeding 10000 should fail");
+    TEST_ASSERT(bare_res.error == validation_error::invalid_hl7_structure,
+                "Error should be invalid_hl7_structure");
+
+    return true;
+}
+
+bool test_input_validator_msh_pipe_bomb() {
+    validation_config config;
+    config.max_message_size = 11 * 1024 * 1024;
+    config.detect_sql_injection = false;
+    config.detect_command_injection = false;
+    input_validator validator(config);
+
+    std::string msh_bomb =
+        "MSH|^~\\&|SENDER|FAC|RECV|FAC|20240101||ADT^A01|1|P|2.4";
+    msh_bomb.append(10 * 1024 * 1024, '|');
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto msh_res = validator.validate_msh(msh_bomb);
+    const auto elapsed_msh = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0);
+
+    TEST_ASSERT(!msh_res.valid, "10 MB MSH pipe bomb should fail validate_msh");
+    TEST_ASSERT(msh_res.error == validation_error::invalid_msh_fields,
+                "Error should be invalid_msh_fields");
+    TEST_ASSERT(elapsed_msh.count() < 500,
+                "validate_msh should reject pipe bomb promptly");
+
+    auto full_res = validator.validate(msh_bomb);
+    TEST_ASSERT(!full_res.valid, "10 MB MSH pipe bomb should fail validate");
+    TEST_ASSERT(full_res.error == validation_error::invalid_msh_fields,
+                "Error should be invalid_msh_fields");
+
+    return true;
+}
+
+bool test_input_validator_non_msh_field_length() {
+    validation_config config;
+    config.detect_sql_injection = false;
+    config.detect_command_injection = false;
+    input_validator validator(config);
+
+    std::string long_pid =
+        "MSH|^~\\&|SENDER|FAC|RECV|FAC|20240101||ADT^A01|1|P|2.4\r"
+        "PID|1||" + std::string(65537, 'A') + "\r";
+
+    auto res = validator.validate(long_pid);
+    TEST_ASSERT(!res.valid, "Non-MSH field > 65536 should fail validation");
+    TEST_ASSERT(res.error == validation_error::invalid_hl7_structure,
+                "Error should be invalid_hl7_structure");
+
+    return true;
+}
+
 // =============================================================================
 // Log Sanitizer Tests
 // =============================================================================
@@ -767,6 +855,9 @@ int run_all_tests() {
     RUN_TEST(test_input_validator_command_injection_detection);
     RUN_TEST(test_input_validator_application_whitelist);
     RUN_TEST(test_input_validator_sanitization);
+    RUN_TEST(test_input_validator_lf_segment_limit);
+    RUN_TEST(test_input_validator_msh_pipe_bomb);
+    RUN_TEST(test_input_validator_non_msh_field_length);
 
     std::cout << "\n=== Log Sanitizer Tests ===" << std::endl;
     RUN_TEST(test_log_sanitizer_disabled);

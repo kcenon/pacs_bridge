@@ -32,14 +32,18 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <shared_mutex>
 #include <span>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -742,11 +746,55 @@ private:
 
             // Call message handler outside sessions_mutex_
             std::optional<mllp_message> response;
+            bool handler_failed = false;
+            mllp_error handler_error_code = mllp_error::invalid_frame;
+            std::array<char, 256> err_buf{};
+            std::string_view handler_error_msg;
             {
                 std::shared_lock lock(handlers_mutex_);
                 if (message_handler_) {
-                    response = message_handler_(msg, *msg.session);
+                    try {
+                        response = message_handler_(msg, *msg.session);
+                    } catch (const std::bad_alloc&) {
+                        handler_failed = true;
+                        handler_error_code = mllp_error::message_too_large;
+                        handler_error_msg =
+                            "Message handler exhausted memory (std::bad_alloc)";
+                    } catch (const std::exception& e) {
+                        handler_failed = true;
+                        handler_error_code = mllp_error::invalid_frame;
+                        const char* what = e.what();
+                        if (what && what[0] != '\0') {
+                            const size_t n =
+                                std::min(std::strlen(what), err_buf.size() - 1);
+                            std::memcpy(err_buf.data(), what, n);
+                            err_buf[n] = '\0';
+                            handler_error_msg = std::string_view(err_buf.data(), n);
+                        } else {
+                            handler_error_msg =
+                                "Message handler threw std::exception";
+                        }
+                    } catch (...) {
+                        handler_failed = true;
+                        handler_error_code = mllp_error::invalid_frame;
+                        handler_error_msg =
+                            "Message handler threw unknown exception";
+                    }
                 }
+            }
+
+            if (handler_failed) {
+                protocol_errors_.fetch_add(1, std::memory_order_relaxed);
+                try {
+                    if (span.is_active()) {
+                        span.set_error(handler_error_msg);
+                    }
+                    notify_error(handler_error_code, msg.session,
+                                 handler_error_msg);
+                } catch (...) {
+                    // Never allow error reporting to terminate the session worker
+                }
+                continue;
             }
 
             // Send response if provided

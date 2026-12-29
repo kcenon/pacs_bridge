@@ -9,10 +9,13 @@
 #include "pacs/bridge/messaging/hl7_pipeline.h"
 #include "pacs/bridge/messaging/hl7_message_bus.h"
 #include "pacs/bridge/protocol/hl7/hl7_parser.h"
+#include "pacs/bridge/security/input_validator.h"
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <thread>
 #include <vector>
@@ -227,15 +230,32 @@ public:
 
     std::expected<hl7::hl7_message, pipeline_error> process(
         std::string_view raw_data) {
+        try {
+            static thread_local security::input_validator validator = [] {
+                security::validation_config cfg;
+                cfg.detect_sql_injection = false;
+                cfg.detect_command_injection = false;
+                return security::input_validator(cfg);
+            }();
 
-        static thread_local hl7::hl7_parser parser;
-        auto parse_result = parser.parse(raw_data);
+            auto validation = validator.validate(raw_data);
+            if (!validation.valid) {
+                return std::unexpected(pipeline_error::stage_failed);
+            }
 
-        if (!parse_result.is_ok()) {
+            static thread_local hl7::hl7_parser parser;
+            auto parse_result = parser.parse(raw_data);
+
+            if (!parse_result.is_ok()) {
+                return std::unexpected(pipeline_error::stage_failed);
+            }
+
+            return process_moved(std::move(parse_result.value()));
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(pipeline_error::stage_failed);
+        } catch (const std::exception&) {
             return std::unexpected(pipeline_error::stage_failed);
         }
-
-        return process_moved(std::move(parse_result.value()));
     }
 
     std::expected<void, pipeline_error> start(

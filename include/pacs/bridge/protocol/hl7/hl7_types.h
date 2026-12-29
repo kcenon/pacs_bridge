@@ -88,6 +88,39 @@ constexpr size_t HL7_MAX_SEGMENT_LENGTH = 65536;
 /** Maximum message size (10MB) */
 constexpr size_t HL7_MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
 
+/** Maximum number of segments in a single HL7 message */
+constexpr size_t HL7_MAX_SEGMENTS = 10000;
+
+/** Maximum number of fields per segment */
+constexpr size_t HL7_MAX_FIELDS_PER_SEGMENT = 512;
+
+/** Maximum number of repetitions per field */
+constexpr size_t HL7_MAX_REPETITIONS_PER_FIELD = 256;
+
+/** Maximum number of components per field repetition */
+constexpr size_t HL7_MAX_COMPONENTS_PER_FIELD = 256;
+
+/** Maximum number of subcomponents per component */
+constexpr size_t HL7_MAX_SUBCOMPONENTS_PER_COMPONENT = 64;
+
+/**
+ * @brief Structural size and count limits enforced during HL7 parsing
+ *
+ * Prevents resource exhaustion (remote DoS) from pathological messages
+ * containing excessive segments, fields, repetitions, components, or
+ * subcomponents.
+ */
+struct hl7_parse_limits {
+    size_t max_message_size = HL7_MAX_MESSAGE_SIZE;
+    size_t max_segment_length = HL7_MAX_SEGMENT_LENGTH;
+    size_t max_segments = HL7_MAX_SEGMENTS;
+    size_t max_fields_per_segment = HL7_MAX_FIELDS_PER_SEGMENT;
+    size_t max_repetitions_per_field = HL7_MAX_REPETITIONS_PER_FIELD;
+    size_t max_components_per_field = HL7_MAX_COMPONENTS_PER_FIELD;
+    size_t max_subcomponents_per_component = HL7_MAX_SUBCOMPONENTS_PER_COMPONENT;
+    bool allow_lf_terminator = true;
+};
+
 // =============================================================================
 // HL7 Encoding Characters
 // =============================================================================

@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -627,6 +629,96 @@ bool test_mllp_large_and_split_delimiter_framing() {
 #endif
 }
 
+// =============================================================================
+// 9. Message handler exception isolation (std::bad_alloc / std::exception)
+// =============================================================================
+bool test_mllp_handler_exception_isolation() {
+#if defined(_WIN32)
+    return true;
+#else
+    constexpr uint16_t kPort = 13608;
+
+    mllp_server_config cfg;
+    cfg.port = kPort;
+    cfg.bind_address = "127.0.0.1";
+    cfg.max_connections = 8;
+    cfg.idle_timeout = std::chrono::seconds{5};
+
+    std::atomic<int> call_count{0};
+    std::atomic<bool> saw_bad_alloc_error{false};
+    std::atomic<bool> saw_runtime_error{false};
+
+    mllp_server server(cfg);
+    server.set_message_handler(
+        [&](const mllp_message& msg, const mllp_session_info& sess) {
+            const int n = call_count.fetch_add(1, std::memory_order_acq_rel);
+            if (n == 0) {
+                throw std::bad_alloc();
+            }
+            if (n == 1) {
+                throw std::runtime_error("simulated handler failure");
+            }
+            return make_ack_handler(msg, sess);
+        });
+
+    server.set_error_handler([&](mllp_error err,
+                                 const std::optional<mllp_session_info>& /*sess*/,
+                                 std::string_view details) {
+        if (err == mllp_error::message_too_large) {
+            saw_bad_alloc_error.store(true, std::memory_order_release);
+        } else if (err == mllp_error::invalid_frame &&
+                   details.find("simulated handler failure") != std::string_view::npos) {
+            saw_runtime_error.store(true, std::memory_order_release);
+        }
+    });
+
+    TEST_ASSERT(server.start().has_value(),
+                "Exception isolation server should start");
+    TEST_ASSERT(wait_for([&] { return server.is_running(); },
+                         std::chrono::milliseconds{1000}),
+                "Server should be running");
+
+    // Send two frames that trigger bad_alloc and runtime_error on one raw session
+    int raw_fd = connect_raw_loopback(kPort);
+    TEST_ASSERT(raw_fd >= 0, "Raw socket should connect");
+
+    auto send_frame = [&](int seq) {
+        const auto framed = mllp_message::from_string(sample_hl7_adt(seq)).frame();
+        return ::send(raw_fd, framed.data(), framed.size(), 0) ==
+               static_cast<ssize_t>(framed.size());
+    };
+
+    TEST_ASSERT(send_frame(1), "First frame should send");
+    TEST_ASSERT(wait_for([&] { return saw_bad_alloc_error.load(std::memory_order_acquire); },
+                         std::chrono::milliseconds{2000}),
+                "Server should catch std::bad_alloc without terminating");
+
+    TEST_ASSERT(send_frame(2), "Second frame should send on surviving session");
+    TEST_ASSERT(wait_for([&] { return saw_runtime_error.load(std::memory_order_acquire); },
+                         std::chrono::milliseconds{2000}),
+                "Server should catch std::exception without terminating");
+
+    // Third message on a client connection must still succeed and receive ACK
+    mllp_client_config ccfg;
+    ccfg.host = "127.0.0.1";
+    ccfg.port = kPort;
+    ccfg.connect_timeout = std::chrono::milliseconds{1000};
+    ccfg.io_timeout = std::chrono::milliseconds{2000};
+    mllp_client client(ccfg);
+    TEST_ASSERT(client.connect().has_value(), "Healthy client should connect");
+    auto ack = client.send(mllp_message::from_string(sample_hl7_adt(3)));
+    TEST_ASSERT(ack.has_value(),
+                "Server should remain healthy and return ACK after handler exceptions");
+    TEST_ASSERT(server.statistics().protocol_errors >= 2,
+                "Protocol errors counter should reflect caught handler exceptions");
+
+    client.disconnect();
+    ::close(raw_fd);
+    server.stop(true);
+    return true;
+#endif
+}
+
 }  // namespace pacs::bridge::mllp::test
 
 int main() {
@@ -644,6 +736,7 @@ int main() {
     RUN_TEST(test_mllp_pool_unreachable_no_deadlock_fast_shutdown);
     RUN_TEST(test_mllp_concurrent_close_session_no_uaf);
     RUN_TEST(test_mllp_large_and_split_delimiter_framing);
+    RUN_TEST(test_mllp_handler_exception_isolation);
 
     std::cout << "\nResults: " << passed << " passed, " << failed << " failed"
               << std::endl;
