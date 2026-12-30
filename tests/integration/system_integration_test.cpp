@@ -158,9 +158,10 @@ TEST_F(DatabasePacsIntegrationTest, MppsUpdateWithDatabaseSync) {
     ASSERT_TRUE(update.has_value());
     EXPECT_EQ(conn.changes(), 1);
 
-    // PACS stub doesn't persist, so get_mpps returns not_found
+    // Standalone stub_mpps_adapter persists records in memory
     auto pacs_record = mpps->get_mpps("1.2.3.4.5.501");
-    EXPECT_FALSE(pacs_record.has_value());
+    ASSERT_TRUE(pacs_record.has_value());
+    EXPECT_EQ(pacs_record->status, "COMPLETED");
 
     // Database is the authoritative source in standalone mode
     auto db_record = conn.execute(

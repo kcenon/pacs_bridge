@@ -676,7 +676,9 @@ bool test_runner_initial_state() {
 bool test_runner_invalid_config() {
     load_runner runner;
 
-    load_config invalid;  // Empty config
+    load_config invalid;
+    invalid.target_host.clear();
+    invalid.target_port = 0;
     auto result = runner.run(invalid);
 
     TEST_ASSERT(!result.has_value(), "should fail with invalid config");

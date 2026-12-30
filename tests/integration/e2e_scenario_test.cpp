@@ -265,7 +265,7 @@ bool test_e2e_complete_imaging_workflow() {
         std::string orm_ip =
             "MSH|^~\\&|PACS|RADIOLOGY|RIS|HOSPITAL|20240115120000||ORM^O01|MSG001|P|2.4\r"
             "PID|1||PAT001|||DOE^JOHN\r"
-            "ORC|SC|ORD001||ACC001||IP\r"
+            "ORC|SC|ORD001||ACC001|IP\r"
             "OBR|1|ORD001||CT-CHEST\r";
         auto msg = mllp::mllp_message::from_string(orm_ip);
         auto result = client.send(msg);
@@ -288,7 +288,7 @@ bool test_e2e_complete_imaging_workflow() {
         std::string orm_ip =
             "MSH|^~\\&|PACS|RADIOLOGY|EMR|HOSPITAL|20240115120100||ORM^O01|MSG002|P|2.4\r"
             "PID|1||PAT001|||DOE^JOHN\r"
-            "ORC|SC|ORD001||ACC001||IP\r"
+            "ORC|SC|ORD001||ACC001|IP\r"
             "OBR|1|ORD001||CT-CHEST\r";
         auto msg = mllp::mllp_message::from_string(orm_ip);
         auto result = client.send(msg);
@@ -317,7 +317,7 @@ bool test_e2e_complete_imaging_workflow() {
         std::string orm_cm =
             "MSH|^~\\&|PACS|RADIOLOGY|EMR|HOSPITAL|20240115121000||ORM^O01|MSG003|P|2.4\r"
             "PID|1||PAT001|||DOE^JOHN\r"
-            "ORC|SC|ORD001||ACC001||CM\r"
+            "ORC|SC|ORD001||ACC001|CM\r"
             "OBR|1|ORD001||CT-CHEST\r";
         auto msg = mllp::mllp_message::from_string(orm_cm);
         auto result = client.send(msg);
@@ -410,7 +410,7 @@ bool test_e2e_multi_destination_routing() {
     std::string orm_msg =
         "MSH|^~\\&|PACS|RADIOLOGY|%DEST%|HOSPITAL|20240115120000||ORM^O01|MSG005|P|2.4\r"
         "PID|1||PAT002|||SMITH^JANE\r"
-        "ORC|SC|ORD002||ACC002||IP\r"
+        "ORC|SC|ORD002||ACC002|IP\r"
         "OBR|1|ORD002||MR-BRAIN\r";
 
     // Send to RIS
@@ -529,7 +529,7 @@ bool test_e2e_failover_to_backup() {
             std::string orm_msg =
                 "MSH|^~\\&|PACS|RADIOLOGY|RIS|HOSPITAL|20240115120000||ORM^O01|MSG006|P|2.4\r"
                 "PID|1||PAT003|||WILSON^TOM\r"
-                "ORC|SC|ORD003||ACC003||IP\r"
+                "ORC|SC|ORD003||ACC003|IP\r"
                 "OBR|1|ORD003||CT-ABD\r";
             auto msg = mllp::mllp_message::from_string(orm_msg);
             backup_success = client.send(msg).has_value();
@@ -594,7 +594,7 @@ bool test_e2e_recovery_after_failure() {
         std::string orm_msg =
             "MSH|^~\\&|PACS|RADIOLOGY|RIS|HOSPITAL|20240115120000||ORM^O01|MSG007|P|2.4\r"
             "PID|1||PAT004|||BROWN^BOB\r"
-            "ORC|SC|ORD004||ACC004||CM\r"
+            "ORC|SC|ORD004||ACC004|CM\r"
             "OBR|1|ORD004||XR-CHEST\r";
         auto msg = mllp::mllp_message::from_string(orm_msg);
         auto send_result = client.send(msg);
@@ -656,7 +656,7 @@ bool test_e2e_high_volume_processing() {
                 std::to_string(i) + "|P|2.4\r" + "PID|1||PATVOL" +
                 std::to_string(i) + "|||PATIENT^VOL" + std::to_string(i) +
                 "\r" + "ORC|SC|ORDVOL" + std::to_string(i) + "||ACCVOL" +
-                std::to_string(i) + "||IP\r" + "OBR|1|ORDVOL" +
+                std::to_string(i) + "|IP\r" + "OBR|1|ORDVOL" +
                 std::to_string(i) + "||CT\r";
             auto msg = mllp::mllp_message::from_string(orm_msg);
 
@@ -733,7 +733,7 @@ bool test_e2e_mixed_message_types() {
         std::string orm_msg =
             "MSH|^~\\&|HIS|HOSPITAL|RIS|RADIOLOGY|20240115100500||ORM^O01|ORM001|P|2.4\r"
             "PID|1||PAT100|||JONES^MARY\r"
-            "ORC|NW|ORD100||ACC100||SC\r"
+            "ORC|NW|ORD100||ACC100|SC\r"
             "OBR|1|ORD100||CT-HEAD\r";
         auto msg = mllp::mllp_message::from_string(orm_msg);
         auto result = client.send(msg);
@@ -745,7 +745,7 @@ bool test_e2e_mixed_message_types() {
         std::string orm_ip =
             "MSH|^~\\&|PACS|RADIOLOGY|RIS|RADIOLOGY|20240115110000||ORM^O01|ORM002|P|2.4\r"
             "PID|1||PAT100|||JONES^MARY\r"
-            "ORC|SC|ORD100||ACC100||IP\r"
+            "ORC|SC|ORD100||ACC100|IP\r"
             "OBR|1|ORD100||CT-HEAD\r";
         auto msg = mllp::mllp_message::from_string(orm_ip);
         auto result = client.send(msg);

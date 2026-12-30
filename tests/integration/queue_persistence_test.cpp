@@ -142,6 +142,8 @@ private:
         client_config.host = "localhost";
         client_config.port = config_.ris_port;
         client_config.connect_timeout = std::chrono::milliseconds{500};
+        client_config.io_timeout = std::chrono::milliseconds{500};
+        client_config.retry_count = 0;
 
         mllp::mllp_client client(client_config);
 
@@ -328,9 +330,11 @@ bool test_queue_recovery_ris_unavailable() {
     // Phase 3: RIS becomes available again
     ris.set_available(true);
 
-    // Wait for queued messages to be delivered
+    // Wait for queued messages to be delivered and dequeued
     bool delivered_all = integration_test_fixture::wait_for(
-        [&ris]() { return ris.messages_received() >= 3; },
+        [&ris, &queue]() {
+            return ris.messages_received() >= 3 && queue.queue_empty();
+        },
         std::chrono::milliseconds{5000});
     INTEGRATION_TEST_ASSERT(delivered_all,
                             "All messages should eventually be delivered");
@@ -403,9 +407,11 @@ bool test_queue_recovery_after_restart() {
         persistence_queue_simulator queue(queue_config);
         queue.start();
 
-        // Wait for delivery of persisted messages
+        // Wait for delivery and dequeue of persisted messages
         bool delivered = integration_test_fixture::wait_for(
-            [&ris]() { return ris.messages_received() >= 2; },
+            [&ris, &queue]() {
+                return ris.messages_received() >= 2 && queue.queue_empty();
+            },
             std::chrono::milliseconds{5000});
 
         INTEGRATION_TEST_ASSERT(delivered,
@@ -483,7 +489,9 @@ bool test_queue_partial_delivery_recovery() {
 
     // Wait for remaining messages
     bool all_delivered = integration_test_fixture::wait_for(
-        [&ris]() { return ris.messages_received() >= 5; },
+        [&ris, &queue]() {
+            return ris.messages_received() >= 5 && queue.queue_empty();
+        },
         std::chrono::milliseconds{5000});
 
     INTEGRATION_TEST_ASSERT(all_delivered, "All messages should be delivered");

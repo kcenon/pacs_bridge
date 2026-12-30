@@ -37,5 +37,4 @@ jobs:
             -DCMAKE_CXX_COMPILER=/usr/bin/clang++
           cmake --build build -j"$(sysctl -n hw.ncpu)"
           ctest --test-dir build --output-on-failure --timeout 300 \
-            -LE "performance|memory|load" \
-            -E "^(queue_persistence_test|disaster_recovery_test|pacs_worklist_test|e2e_scenario_test|system_integration_test|mllp_connection_test|BSDAdapterTest\.LargeMessageTransmission|WorkerThreadTest\.WorkersHandleMultipleMessages)$"
+            -LE "performance|memory|load"
