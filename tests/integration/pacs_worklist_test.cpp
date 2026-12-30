@@ -425,7 +425,7 @@ bool test_worklist_update_in_progress() {
     std::string orm_msg =
         "MSH|^~\\&|PACS|RADIOLOGY|HIS|HOSPITAL|20240115120000||ORM^O01|MSG100|P|2.4\r"
         "PID|1||PAT100|||SMITH^JANE\r"
-        "ORC|SC|SPS100||ACC100||IP\r"
+        "ORC|SC|SPS100||ACC100|IP\r"
         "OBR|1|SPS100||CT\r";
     auto msg = mllp::mllp_message::from_string(orm_msg);
     auto send_result = client.send(msg);
@@ -483,7 +483,7 @@ bool test_worklist_update_completed() {
     std::string orm_msg =
         "MSH|^~\\&|PACS|RADIOLOGY|HIS|HOSPITAL|20240115120000||ORM^O01|MSG200|P|2.4\r"
         "PID|1||PAT200|||BROWN^BOB\r"
-        "ORC|SC|SPS200||ACC200||CM\r"
+        "ORC|SC|SPS200||ACC200|CM\r"
         "OBR|1|SPS200||MR\r";
     auto msg = mllp::mllp_message::from_string(orm_msg);
     auto send_result = client.send(msg);
@@ -539,7 +539,7 @@ bool test_worklist_update_cancelled() {
     std::string orm_msg =
         "MSH|^~\\&|PACS|RADIOLOGY|HIS|HOSPITAL|20240115120000||ORM^O01|MSG300|P|2.4\r"
         "PID|1||PAT300|||JONES^MARY\r"
-        "ORC|SC|SPS300||ACC300||DC\r"
+        "ORC|SC|SPS300||ACC300|DC\r"
         "OBR|1|SPS300||CT\r";
     auto msg = mllp::mllp_message::from_string(orm_msg);
     auto send_result = client.send(msg);
@@ -601,7 +601,7 @@ bool test_worklist_complete_lifecycle() {
     std::string orm_ip =
         "MSH|^~\\&|PACS|RADIOLOGY|HIS|HOSPITAL|20240115120000||ORM^O01|MSG401|P|2.4\r"
         "PID|1||PAT400|||WILSON^TOM\r"
-        "ORC|SC|SPS400||ACC400||IP\r"
+        "ORC|SC|SPS400||ACC400|IP\r"
         "OBR|1|SPS400||CT\r";
     auto msg_ip = mllp::mllp_message::from_string(orm_ip);
     auto result_ip = client.send(msg_ip);
@@ -615,7 +615,7 @@ bool test_worklist_complete_lifecycle() {
     std::string orm_cm =
         "MSH|^~\\&|PACS|RADIOLOGY|HIS|HOSPITAL|20240115121000||ORM^O01|MSG402|P|2.4\r"
         "PID|1||PAT400|||WILSON^TOM\r"
-        "ORC|SC|SPS400||ACC400||CM\r"
+        "ORC|SC|SPS400||ACC400|CM\r"
         "OBR|1|SPS400||CT\r";
     auto msg_cm = mllp::mllp_message::from_string(orm_cm);
     auto result_cm = client.send(msg_cm);
@@ -684,7 +684,7 @@ bool test_worklist_concurrent_updates() {
                 std::to_string(i) + "|P|2.4\r" + "PID|1||PAT50" +
                 std::to_string(i) + "|||PATIENT^" + std::to_string(i) + "\r" +
                 "ORC|SC|SPS50" + std::to_string(i) + "||ACC50" +
-                std::to_string(i) + "||IP\r" + "OBR|1|SPS50" +
+                std::to_string(i) + "|IP\r" + "OBR|1|SPS50" +
                 std::to_string(i) + "||CT\r";
             auto msg = mllp::mllp_message::from_string(orm_msg);
             if (client.send(msg).has_value()) {

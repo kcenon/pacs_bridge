@@ -197,6 +197,53 @@ public:
     receive(size_t max_bytes, std::chrono::milliseconds timeout) = 0;
 
     /**
+     * @brief Receive an exact number of bytes from the connection
+     *
+     * Repeatedly reads until exact_bytes have been received, the overall
+     * timeout expires, or a fatal transport error occurs.
+     *
+     * @param exact_bytes Exact number of bytes to receive
+     * @param timeout Maximum total time to wait for all bytes
+     * @return Vector of length exact_bytes on success, or error
+     */
+    [[nodiscard]] virtual std::expected<std::vector<uint8_t>, network_error>
+    receive_exact(size_t exact_bytes, std::chrono::milliseconds timeout) {
+        if (!is_open()) {
+            return std::unexpected(network_error::connection_closed);
+        }
+        std::vector<uint8_t> buffer(exact_bytes);
+        size_t total_received = 0;
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+
+        while (total_received < exact_bytes) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                return std::unexpected(network_error::timeout);
+            }
+            auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - now);
+            if (remaining.count() <= 0) {
+                remaining = std::chrono::milliseconds{1};
+            }
+
+            auto result = receive_into(
+                std::span<uint8_t>(buffer).subspan(total_received), remaining);
+            if (!result) {
+                if (result.error() == network_error::would_block) {
+                    continue;
+                }
+                return std::unexpected(result.error());
+            }
+            if (*result == 0) {
+                return std::unexpected(network_error::connection_closed);
+            }
+            total_received += *result;
+        }
+
+        return buffer;
+    }
+
+    /**
      * @brief Receive data directly into a caller-provided buffer
      *
      * Avoids per-read heap allocations when the caller reuses a receive buffer.

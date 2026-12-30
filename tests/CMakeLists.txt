@@ -354,7 +354,7 @@ add_bridge_test(performance_test "unit;performance")
 # Load Testing Framework Tests
 # =============================================================================
 
-add_bridge_test(load_test "unit;load")
+add_bridge_test(load_test "unit")
 
 # =============================================================================
 # High Volume Stress Tests (Issue #145)

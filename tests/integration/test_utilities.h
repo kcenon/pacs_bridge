@@ -11,6 +11,7 @@
 #ifndef PACS_BRIDGE_TESTS_INTEGRATION_TEST_UTILITIES_H
 #define PACS_BRIDGE_TESTS_INTEGRATION_TEST_UTILITIES_H
 
+#include "port_helper.h"
 #include "test_helpers.h"
 
 #include "pacs/bridge/integration/database_adapter.h"
@@ -30,14 +31,10 @@ namespace pacs::bridge::integration::test {
 // =============================================================================
 
 /**
- * @brief Generate unique port number for test isolation
- *
- * Uses a shared atomic counter to avoid port collisions between tests
- * running in the same process.
+ * @brief Generate unique ephemeral port number via OS port 0 binding
  */
 inline uint16_t generate_test_port() {
-    static std::atomic<uint16_t> port_counter{16000};
-    return port_counter.fetch_add(1);
+    return detail::acquire_ephemeral_test_port(16000);
 }
 
 // =============================================================================

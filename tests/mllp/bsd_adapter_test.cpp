@@ -428,7 +428,7 @@ TEST_F(BSDAdapterTest, LargeMessageTransmission) {
 
     server_->on_connection([&](std::unique_ptr<mllp_session> session) {
         std::thread([&, s = std::move(session)]() mutable {
-            auto result = s->receive(large_data.size(), std::chrono::seconds(30));
+            auto result = s->receive_exact(large_data.size(), std::chrono::seconds(30));
             if (result.has_value()) {
                 std::lock_guard<std::mutex> lock(data_mutex);
                 server_received_data = std::move(result.value());

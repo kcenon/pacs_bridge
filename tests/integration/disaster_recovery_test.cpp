@@ -384,6 +384,8 @@ private:
         client_config.host = config_.host;
         client_config.port = config_.port;
         client_config.connect_timeout = config_.connect_timeout;
+        client_config.io_timeout = config_.send_timeout;
+        client_config.retry_count = 0;
 
         mllp::mllp_client client(client_config);
 
@@ -438,8 +440,8 @@ bool test_network_connection_refused() {
 
     reliable_message_client::config client_config;
     client_config.port = port;
-    client_config.queue_db_path = "/tmp/dr_test_refused_" +
-                                   std::to_string(std::time(nullptr)) + ".db";
+    client_config.queue_db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
     client_config.max_retries = 2;
 
     reliable_message_client client(client_config);
@@ -487,8 +489,8 @@ bool test_network_response_timeout() {
     client_config.port = port;
     client_config.connect_timeout = std::chrono::milliseconds{500};
     client_config.send_timeout = std::chrono::milliseconds{500};
-    client_config.queue_db_path = "/tmp/dr_test_timeout_" +
-                                   std::to_string(std::time(nullptr)) + ".db";
+    client_config.queue_db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
     client_config.max_retries = 2;
 
     reliable_message_client client(client_config);
@@ -536,13 +538,15 @@ bool test_network_intermittent_failures() {
         "Server should be running");
 
     // Send multiple messages through MLLP client
-    int messages_to_send = 10;
+    int messages_to_send = 20;
 
     for (int i = 0; i < messages_to_send; ++i) {
         mllp::mllp_client_config client_config;
         client_config.host = "localhost";
         client_config.port = port;
         client_config.connect_timeout = std::chrono::milliseconds{500};
+        client_config.io_timeout = std::chrono::milliseconds{300};
+        client_config.retry_count = 0;
 
         mllp::mllp_client client(client_config);
 
@@ -602,8 +606,8 @@ bool test_network_recovery_during_retry() {
     // Client sends message while server is down
     reliable_message_client::config client_config;
     client_config.port = port;
-    client_config.queue_db_path = "/tmp/dr_test_recovery_" +
-                                   std::to_string(std::time(nullptr)) + ".db";
+    client_config.queue_db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
     client_config.max_retries = 5;
 
     reliable_message_client client(client_config);
@@ -643,8 +647,8 @@ bool test_network_recovery_during_retry() {
  */
 bool test_message_persistence_across_restart() {
     uint16_t port = integration_test_fixture::generate_test_port();
-    std::string db_path = "/tmp/dr_test_persist_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
 
     // Phase 1: Enqueue messages without server
     {
@@ -770,8 +774,8 @@ bool test_message_duplicate_detection() {
  * Expected: Message should be recovered and reprocessed
  */
 bool test_processing_message_recovery() {
-    std::string db_path = "/tmp/dr_test_processing_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
     std::string msg_id;
 
     // Phase 1: Start processing a message, then "crash"
@@ -833,8 +837,8 @@ bool test_processing_message_recovery() {
  * Expected: Retry intervals should follow exponential backoff
  */
 bool test_exponential_backoff_timing() {
-    std::string db_path = "/tmp/dr_test_backoff_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
 
     router::queue_config queue_config;
     queue_config.database_path = db_path;
@@ -914,20 +918,22 @@ bool test_retry_success_after_failures() {
         "Server should be running");
 
     // Thread to stop failures after 2 attempts
+    std::atomic<bool> stop_control{false};
     std::thread failure_control([&]() {
-        while (server.messages_rejected() < 2) {
-            std::this_thread::sleep_for(std::chrono::milliseconds{100});
+        while (!stop_control.load() && server.messages_rejected() < 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
         }
         // Stop failures
         server.set_failure_mode(network_failure_simulator::failure_mode::none);
     });
 
     // Send message with retries
-    std::string db_path = "/tmp/dr_test_retry_success_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
 
     reliable_message_client::config client_config;
     client_config.port = port;
+    client_config.send_timeout = std::chrono::milliseconds{500};
     client_config.queue_db_path = db_path;
     client_config.max_retries = 5;
 
@@ -942,6 +948,7 @@ bool test_retry_success_after_failures() {
         [&client]() { return client.messages_sent() > 0; },
         std::chrono::milliseconds{15000});
 
+    stop_control.store(true);
     failure_control.join();
 
     INTEGRATION_TEST_ASSERT(delivered, "Message should be delivered eventually");
@@ -963,8 +970,8 @@ bool test_retry_success_after_failures() {
  * Expected: Message moved to dead letter queue
  */
 bool test_max_retry_dead_letter() {
-    std::string db_path = "/tmp/dr_test_dead_letter_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
 
     router::queue_config queue_config;
     queue_config.database_path = db_path;
@@ -1017,8 +1024,8 @@ bool test_max_retry_dead_letter() {
  */
 bool test_dead_letter_retry() {
     uint16_t port = integration_test_fixture::generate_test_port();
-    std::string db_path = "/tmp/dr_test_dl_retry_" +
-                          std::to_string(std::time(nullptr)) + ".db";
+    std::string db_path =
+        integration_test_fixture::generate_temp_path().string() + ".db";
 
     // Phase 1: Create a dead-lettered message
     router::queue_config queue_config;
@@ -1117,6 +1124,8 @@ bool test_resilience_concurrent_failures() {
                 client_config.host = "localhost";
                 client_config.port = port;
                 client_config.connect_timeout = std::chrono::milliseconds{500};
+                client_config.io_timeout = std::chrono::milliseconds{300};
+                client_config.retry_count = 0;
 
                 mllp::mllp_client client(client_config);
                 if (client.connect().has_value()) {

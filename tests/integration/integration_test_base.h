@@ -11,6 +11,8 @@
 #ifndef PACS_BRIDGE_TESTS_INTEGRATION_TEST_BASE_H
 #define PACS_BRIDGE_TESTS_INTEGRATION_TEST_BASE_H
 
+#include "port_helper.h"
+
 #include "pacs/bridge/mllp/mllp_client.h"
 #include "pacs/bridge/mllp/mllp_server.h"
 #include "pacs/bridge/mllp/mllp_types.h"
@@ -554,11 +556,10 @@ public:
     virtual ~integration_test_fixture() = default;
 
     /**
-     * @brief Generate unique port number for test isolation
+     * @brief Generate unique ephemeral port number via OS port 0 binding
      */
     static uint16_t generate_test_port() {
-        static std::atomic<uint16_t> port_counter{12800};
-        return port_counter.fetch_add(1);
+        return detail::acquire_ephemeral_test_port(12800);
     }
 
     /**
